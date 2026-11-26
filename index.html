@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Content analysis · Import</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="core.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div><p class="eyebrow">COMM 552 / Milestone 1</p><h1>Content analysis</h1></div>
+    <label>Theme <select id="theme"><option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  </header>
+  <main>
+    <section aria-labelledby="import-heading">
+      <h2 id="import-heading">Import a source</h2>
+      <p>Choose a text file or paste text, then preview the units. Processing stays in this browser.</p>
+      <p class="notice">This milestone previews imports only. Refreshing clears the preview; project saving comes in a later milestone.</p>
+      <form id="import-form">
+        <label>Source file <input id="file" type="file" accept=".txt,.md,.vtt"></label>
+        <div class="options">
+          <label>Source name <input id="source-name" value="Pasted source" required></label>
+          <label>Source type <select id="source-type"><option value="fieldnote">Fieldnote</option><option value="writeup">Write-up</option><option value="focus_group">Focus group</option></select></label>
+          <label>Unitizing mode <select id="mode"><option value="paragraphs">Paragraphs</option><option value="speakers">Speaker turns</option><option value="vtt">WebVTT</option></select></label>
+        </div>
+        <label>Source text <textarea id="source-text" rows="12" placeholder="Paste text here…" required></textarea></label>
+        <button type="submit">Preview units</button>
+      </form>
+      <p id="status" role="status" aria-live="polite">No source imported.</p>
+    </section>
+    <section aria-labelledby="units-heading">
+      <h2 id="units-heading">Units</h2>
+      <ol id="units"></ol>
+    </section>
+  </main>
+  <footer>Local import preview · Invented examples are in samples/</footer>
+</body>
+</html>
