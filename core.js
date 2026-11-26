@@ -99,6 +99,10 @@
   }
   function addSource(project, options) {
     options = options || {};
+    if (options.name !== undefined && (typeof options.name !== 'string' || !options.name.trim())) throw new Error('Source name is required');
+    if (options.attrs !== undefined && (!record(options.attrs) || Object.keys(options.attrs).some(function (key) {
+      return typeof options.attrs[key] !== 'string';
+    }))) throw new Error('Attributes must be key-value text pairs');
     var type = options.type || 'fieldnote';
     if (['fieldnote', 'writeup', 'focus_group'].indexOf(type) < 0) throw new Error('Invalid source type');
     var mode = options.mode || (type === 'focus_group' ? 'vtt' : 'paragraphs');
@@ -272,7 +276,277 @@
       return rows;
     }, []);
   }
-  return { unitizeParagraphs: unitizeParagraphs, unitizeSpeakers: unitizeSpeakers,
+
+  // DOM-free project commands. Like addSource, these mutate only the supplied project.
+  function copy(value) { return JSON.parse(JSON.stringify(value)); }
+  function record(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+  function required(items, id, label) {
+    var found = items.find(function (item) { return item.id === id; });
+    if (!found) throw new Error('Unknown ' + label);
+    return found;
+  }
+  function removeWhere(project, collection, predicate, action) {
+    project[collection] = project[collection].filter(function (item) {
+      if (!predicate(item)) return true;
+      appendLog(project, action, { removed: item });
+      return false;
+    });
+  }
+  function updateSource(project, id, changes) {
+    var source = required(project.sources, id, 'source');
+    if (typeof changes.name !== 'string' || !changes.name.trim()) throw new Error('Source name is required');
+    if (['fieldnote', 'writeup', 'focus_group'].indexOf(changes.type) < 0) throw new Error('Invalid source type');
+    if (!record(changes.attrs) || Object.keys(changes.attrs).some(function (key) {
+      return typeof changes.attrs[key] !== 'string';
+    })) throw new Error('Attributes must be key-value text pairs');
+    var before = copy(source);
+    source.name = changes.name.trim(); source.type = changes.type; source.attrs = copy(changes.attrs);
+    appendLog(project, 'source.edit', { before: before, after: source });
+    return source;
+  }
+  function deleteUnit(project, id) {
+    required(project.units, id, 'unit');
+    removeWhere(project, 'codings', function (c) { return c.unit_id === id; }, 'coding.delete');
+    removeWhere(project, 'memos', function (m) { return m.target_type === 'unit' && m.target_id === id; }, 'memo.delete');
+    removeWhere(project, 'units', function (u) { return u.id === id; }, 'unit.delete');
+  }
+  function deleteSource(project, id) {
+    required(project.sources, id, 'source');
+    project.units.filter(function (u) { return u.source_id === id; }).forEach(function (u) { deleteUnit(project, u.id); });
+    removeWhere(project, 'sources', function (s) { return s.id === id; }, 'source.delete');
+  }
+  function updateUnit(project, id, changes) {
+    var item = required(project.units, id, 'unit');
+    if (typeof changes.text !== 'string' || !changes.text.trim()) throw new Error('Unit text is required');
+    if (changes.speaker !== null && typeof changes.speaker !== 'string') throw new Error('Invalid speaker');
+    var before = copy(item);
+    item.text = normalize(changes.text).trim(); item.speaker = changes.speaker || null;
+    item.word_count = wordCount(item.text);
+    appendLog(project, 'unit.edit', { before: before, after: item });
+    return item;
+  }
+  function saveCode(project, changes, id) {
+    var old = id ? required(project.codes, id, 'code') : null;
+    var code = Object.assign({ id: id || generateId(project.codes, 'c'), name: '', parent_id: null,
+      kind: 'nominal', scale_max: 5, origin: 'emergent', definition: '', include: '', exclude: '',
+      example: '', builtin: false }, old || {});
+    ['name', 'parent_id', 'kind', 'scale_max', 'origin', 'definition', 'include', 'exclude', 'example'].forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(changes, key)) code[key] = changes[key];
+    });
+    if (typeof code.name !== 'string' || !code.name.trim()) throw new Error('Code name is required');
+    code.name = code.name.trim();
+    if (['nominal', 'rating'].indexOf(code.kind) < 0 || !Number.isInteger(code.scale_max) || code.scale_max < 1) {
+      throw new Error('Choose nominal or a rating scale with an integer maximum of at least 1');
+    }
+    if (['a_priori', 'emergent'].indexOf(code.origin) < 0) throw new Error('Invalid code origin');
+    ['definition', 'include', 'exclude', 'example'].forEach(function (key) {
+      if (typeof code[key] !== 'string') throw new Error('Code descriptions must be text');
+    });
+    if (old && old.builtin && (code.name !== old.name || code.parent_id !== null || code.kind !== 'nominal')) {
+      throw new Error('Built-in names, hierarchy and kind are protected');
+    }
+    if (code.parent_id !== null) {
+      var parent = required(project.codes, code.parent_id, 'parent code');
+      if (parent.id === code.id || parent.parent_id !== null || project.codes.some(function (c) {
+        return c.parent_id === code.id;
+      })) throw new Error('Codes support two levels only; move child codes first');
+    }
+    if (old && project.codings.some(function (c) { return c.code_id === id; }) &&
+        (old.kind !== code.kind || (code.kind === 'rating' && old.scale_max !== code.scale_max))) {
+      throw new Error('Remove existing codings before changing this code’s kind or rating scale');
+    }
+    if (old) {
+      var before = copy(old);
+      Object.assign(old, code);
+      appendLog(project, 'code.edit', { before: before, after: old });
+      return old;
+    }
+    project.codes.push(code); appendLog(project, 'code.create', { code: code }); return code;
+  }
+  function deleteCode(project, id) {
+    var code = required(project.codes, id, 'code');
+    if (code.builtin) throw new Error('Built-in codes cannot be deleted');
+    project.codes.filter(function (c) { return c.parent_id === id; }).forEach(function (child) {
+      var before = copy(child); child.parent_id = null;
+      appendLog(project, 'code.edit', { before: before, after: child });
+    });
+    removeWhere(project, 'codings', function (c) { return c.code_id === id; }, 'coding.delete');
+    removeWhere(project, 'memos', function (m) { return m.target_type === 'code' && m.target_id === id; }, 'memo.delete');
+    removeWhere(project, 'codes', function (c) { return c.id === id; }, 'code.delete');
+  }
+  function mergeCodes(project, sourceId, targetId) {
+    var source = required(project.codes, sourceId, 'source code');
+    var target = required(project.codes, targetId, 'target code');
+    if (sourceId === targetId || source.builtin) throw new Error('Choose a different code; built-ins cannot be merged away');
+    if (source.kind !== target.kind || (source.kind === 'rating' && source.scale_max !== target.scale_max)) {
+      throw new Error('Merge requires matching code kinds and rating scales');
+    }
+    // Promote a target child before moving the other children, avoiding cycles and a third level.
+    if (target.parent_id === sourceId) {
+      var beforeTarget = copy(target); target.parent_id = null;
+      appendLog(project, 'code.edit', { before: beforeTarget, after: target });
+    }
+    project.codes.filter(function (c) { return c.parent_id === sourceId; }).forEach(function (c) {
+      var before = copy(c); c.parent_id = target.parent_id === null ? targetId : null;
+      appendLog(project, 'code.edit', { before: before, after: c });
+    });
+    var moving = project.codings.filter(function (c) { return c.code_id === sourceId; });
+    moving.forEach(function (c) {
+      var collision = project.codings.some(function (other) {
+        return other !== c && other.code_id === targetId && other.unit_id === c.unit_id && other.coder === c.coder;
+      });
+      if (collision) {
+        project.codings.splice(project.codings.indexOf(c), 1);
+        appendLog(project, 'coding.delete', { reason: 'merge_duplicate_target_wins', removed: c });
+      } else {
+        var before = copy(c); c.code_id = targetId;
+        appendLog(project, 'coding.edit', { before: before, after: c });
+      }
+    });
+    project.memos.filter(function (m) { return m.target_type === 'code' && m.target_id === sourceId; }).forEach(function (m) {
+      var before = copy(m); m.target_id = targetId;
+      appendLog(project, 'memo.edit', { before: before, after: m });
+    });
+    removeWhere(project, 'codes', function (c) { return c.id === sourceId; }, 'code.delete');
+    appendLog(project, 'code.merge', { source: source, target_id: targetId, duplicate_policy: 'target_wins' });
+  }
+  function setCoding(project, unitId, codeId, value) {
+    required(project.units, unitId, 'unit');
+    var code = required(project.codes, codeId, 'code');
+    if (code.kind === 'rating' && (!Number.isInteger(value) || value < 1 || value > code.scale_max)) {
+      throw new Error('Rating must be an integer from 1 to ' + code.scale_max);
+    }
+    var existing = project.codings.find(function (c) { return c.unit_id === unitId && c.code_id === codeId && c.coder === 'A'; });
+    var coding = { unit_id: unitId, code_id: codeId, coder: 'A', value: code.kind === 'rating' ? value : null,
+      evidence: '', meta: {}, ts: new Date().toISOString() };
+    if (existing) {
+      var before = copy(existing); Object.assign(existing, coding);
+      appendLog(project, 'coding.edit', { before: before, after: existing }); return existing;
+    }
+    project.codings.push(coding); appendLog(project, 'coding.create', { coding: coding }); return coding;
+  }
+  function deleteCoding(project, unitId, codeId, coder) {
+    if (['A', 'llm'].indexOf(coder) < 0) throw new Error('Invalid coder');
+    removeWhere(project, 'codings', function (c) {
+      return c.unit_id === unitId && c.code_id === codeId && c.coder === coder;
+    }, 'coding.delete');
+  }
+  function acceptLLMCoding(project, unitId, codeId) {
+    var machine = project.codings.find(function (c) { return c.unit_id === unitId && c.code_id === codeId && c.coder === 'llm'; });
+    if (!machine || codeId === null) throw new Error('Machine coding not found');
+    // Never overwrite an existing human decision, including an existing rating.
+    if (project.codings.some(function (c) { return c.unit_id === unitId && c.code_id === codeId && c.coder === 'A'; })) {
+      throw new Error('Coder A already has this code; remove it first to accept the machine value');
+    }
+    var coding = setCoding(project, unitId, codeId, machine.value);
+    coding.evidence = machine.evidence;
+    coding.meta = Object.assign({}, copy(machine.meta), { accepted_from_llm: true, llm_ts: machine.ts });
+    // Log the full accepted record as well as the initial creation.
+    appendLog(project, 'coding.accept_llm', { coding: coding }); return coding;
+  }
+  function saveMemo(project, targetType, targetId, text, id) {
+    if (['project', 'unit', 'code'].indexOf(targetType) < 0) throw new Error('Invalid memo target');
+    if (targetType === 'project' && targetId !== null) throw new Error('Project memos have no target ID');
+    if (targetType !== 'project') required(project[targetType === 'unit' ? 'units' : 'codes'], targetId, 'memo target');
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Memo text is required');
+    var old = id ? required(project.memos, id, 'memo') : null;
+    if (old && (old.target_type !== targetType || old.target_id !== targetId)) throw new Error('Memo target cannot change');
+    var memo = { id: id || generateId(project.memos, 'm'), target_type: targetType, target_id: targetId,
+      text: text, ts: new Date().toISOString() };
+    if (old) {
+      var before = copy(old); Object.assign(old, memo);
+      appendLog(project, 'memo.edit', { before: before, after: old }); return old;
+    }
+    project.memos.push(memo); appendLog(project, 'memo.create', { memo: memo }); return memo;
+  }
+  function deleteMemo(project, id) {
+    required(project.memos, id, 'memo');
+    removeWhere(project, 'memos', function (m) { return m.id === id; }, 'memo.delete');
+  }
+  function filterUnits(project, options) {
+    options = options || {};
+    return selectedUnits(project, options).filter(function (u) {
+      return !options.code_id || project.codings.some(function (c) {
+        return c.unit_id === u.id && c.code_id === options.code_id && (!options.coder || c.coder === options.coder);
+      });
+    });
+  }
+  function validateProject(project) {
+    var errors = [];
+    function check(ok, message) { if (!ok) errors.push(message); }
+    function str(v) { return typeof v === 'string'; }
+    function nonempty(v) { return str(v) && v.trim().length > 0; }
+    function timestamp(v) { return str(v) && Number.isFinite(Date.parse(v)); }
+    if (!record(project)) return { valid: false, errors: ['Project must be an object'] };
+    check(project.version === 1, 'Project version must be 1');
+    var collections = ['sources', 'units', 'codes', 'codings', 'memos', 'log'];
+    collections.forEach(function (key) { check(Array.isArray(project[key]), key + ' must be an array'); });
+    if (errors.length) return { valid: false, errors: errors };
+    collections.forEach(function (key) {
+      check(project[key].every(record), key + ' entries must be objects');
+      if (['codings', 'log'].indexOf(key) < 0) {
+        var ids = project[key].filter(record).map(function (item) { return item.id; });
+        check(ids.every(nonempty) && new Set(ids).size === ids.length, key + ' IDs must be nonempty and unique');
+      }
+    });
+    if (errors.length) return { valid: false, errors: errors };
+    var sources = new Set(project.sources.map(function (s) { return s.id; }));
+    var units = new Set(project.units.map(function (u) { return u.id; }));
+    var codes = new Map(project.codes.map(function (c) { return [c.id, c]; }));
+    project.sources.forEach(function (s) {
+      check(nonempty(s.name) && ['fieldnote', 'writeup', 'focus_group'].indexOf(s.type) >= 0 && str(s.text) &&
+        record(s.attrs) && Object.keys(s.attrs).every(function (k) { return str(s.attrs[k]); }), 'Invalid source ' + s.id);
+    });
+    project.units.forEach(function (u) {
+      check(sources.has(u.source_id) && Number.isInteger(u.index) && u.index >= 0 &&
+        (u.speaker === null || str(u.speaker)) && nonempty(u.text) && u.word_count === wordCount(u.text), 'Invalid unit ' + u.id);
+    });
+    project.codes.forEach(function (c) {
+      var parent = codes.get(c.parent_id);
+      check(nonempty(c.name) && ['nominal', 'rating'].indexOf(c.kind) >= 0 && Number.isInteger(c.scale_max) && c.scale_max >= 1 &&
+        ['a_priori', 'emergent'].indexOf(c.origin) >= 0 && typeof c.builtin === 'boolean' &&
+        ['definition', 'include', 'exclude', 'example'].every(function (key) { return str(c[key]); }) &&
+        (c.parent_id === null || (parent && parent.id !== c.id && parent.parent_id === null)), 'Invalid code ' + c.id);
+    });
+    ['Good quote', 'Struggling to code', 'Left off here'].forEach(function (name) {
+      check(project.codes.filter(function (c) { return c.builtin && c.name === name && c.parent_id === null && c.kind === 'nominal'; }).length === 1,
+        'Required built-in code: ' + name);
+    });
+    check(project.codes.filter(function (c) { return c.builtin; }).length === 3, 'Exactly three built-in codes are required');
+    var keys = new Set();
+    project.codings.forEach(function (c) {
+      var code = codes.get(c.code_id), empty = c.code_id === null && record(c.meta) && c.meta.reviewed === true;
+      var key = JSON.stringify([c.unit_id, c.code_id, c.coder]);
+      check(!keys.has(key), 'Duplicate coding for ' + c.unit_id); keys.add(key);
+      check(units.has(c.unit_id) && ['A', 'llm'].indexOf(c.coder) >= 0 && str(c.evidence) && record(c.meta) && timestamp(c.ts) &&
+        (empty ? c.value === null : code && (code.kind === 'nominal' ? c.value === null :
+          Number.isInteger(c.value) && c.value >= 1 && c.value <= code.scale_max)), 'Invalid coding for ' + c.unit_id);
+    });
+    project.memos.forEach(function (m) {
+      check(str(m.text) && timestamp(m.ts) && ((m.target_type === 'project' && m.target_id === null) ||
+        (m.target_type === 'unit' && units.has(m.target_id)) || (m.target_type === 'code' && codes.has(m.target_id))), 'Invalid memo ' + m.id);
+    });
+    project.log.forEach(function (l) { check(timestamp(l.ts) && nonempty(l.action) && record(l.detail), 'Invalid log entry'); });
+    return { valid: errors.length === 0, errors: errors };
+  }
+  function serializeProject(project) {
+    var result = validateProject(project);
+    if (!result.valid) throw new Error(result.errors.slice(0, 6).join('; '));
+    return JSON.stringify(project, null, 2);
+  }
+  function parseProject(text) {
+    var project;
+    try { project = JSON.parse(text); } catch (error) { throw new Error('Invalid JSON: ' + error.message); }
+    var result = validateProject(project);
+    if (!result.valid) throw new Error(result.errors.slice(0, 6).join('; '));
+    return project;
+  }
+
+  return { updateSource: updateSource, deleteSource: deleteSource, updateUnit: updateUnit, deleteUnit: deleteUnit,
+    saveCode: saveCode, deleteCode: deleteCode, mergeCodes: mergeCodes, setCoding: setCoding,
+    deleteCoding: deleteCoding, acceptLLMCoding: acceptLLMCoding, saveMemo: saveMemo, deleteMemo: deleteMemo,
+    filterUnits: filterUnits, validateProject: validateProject, serializeProject: serializeProject, parseProject: parseProject,
+    unitizeParagraphs: unitizeParagraphs, unitizeSpeakers: unitizeSpeakers,
     parseVtt: parseVtt, unitizeVtt: unitizeVtt, wordCount: wordCount, generateId: generateId,
     newProject: newProject, addSource: addSource, appendLog: appendLog,
     frequencies: frequencies, matrix: matrix, cooccurrence: cooccurrence,

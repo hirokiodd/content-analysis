@@ -4,38 +4,104 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Content analysis · Import</title>
+  <title>Content analysis</title>
   <link rel="stylesheet" href="styles.css">
   <script src="core.js" defer></script>
+  <script src="samples/demo.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <header>
-    <div><p class="eyebrow">COMM 552 / Milestone 1</p><h1>Content analysis</h1></div>
-    <label>Theme <select id="theme"><option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <div><p class="eyebrow">COMM 552 / Local workspace</p><h1>Content analysis</h1></div>
+    <div class="project-tools">
+      <button id="save-project" type="button">Save project .json</button>
+      <label>Load project .json <input id="load-project" type="file" accept=".json,application/json"></label>
+      <label>Theme <select id="theme"><option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    </div>
   </header>
+  <div class="workspace-status"><p id="status" role="status" aria-live="polite">Ready.</p><p id="autosave-status" role="status"></p></div>
+  <p id="error" role="alert" hidden></p>
+  <section id="confirmation" class="confirmation" aria-labelledby="confirmation-text" hidden>
+    <p id="confirmation-text"></p><button id="confirm-action" type="button">Confirm</button> <button id="cancel-action" type="button">Cancel</button>
+  </section>
+  <nav role="tablist" aria-label="Workspace">
+    <button id="tab-sources" role="tab" aria-selected="true" aria-controls="panel-sources">Sources</button>
+    <button id="tab-code" role="tab" aria-selected="false" aria-controls="panel-code" tabindex="-1">Code</button>
+    <button id="tab-codesheet" role="tab" aria-selected="false" aria-controls="panel-codesheet" tabindex="-1">Codesheet</button>
+    <button id="tab-analysis" role="tab" aria-selected="false" aria-controls="panel-analysis" tabindex="-1">Analysis</button>
+    <button id="tab-export" role="tab" aria-selected="false" aria-controls="panel-export" tabindex="-1">Export</button>
+  </nav>
   <main>
-    <section aria-labelledby="import-heading">
-      <h2 id="import-heading">Import a source</h2>
-      <p>Choose a text file or paste text, then preview the units. Processing stays in this browser.</p>
-      <p class="notice">This milestone previews imports only. Refreshing clears the preview; project saving comes in a later milestone.</p>
-      <form id="import-form">
-        <label>Source file <input id="file" type="file" accept=".txt,.md,.vtt"></label>
-        <div class="options">
-          <label>Source name <input id="source-name" value="Pasted source" required></label>
-          <label>Source type <select id="source-type"><option value="fieldnote">Fieldnote</option><option value="writeup">Write-up</option><option value="focus_group">Focus group</option></select></label>
-          <label>Unitizing mode <select id="mode"><option value="paragraphs">Paragraphs</option><option value="speakers">Speaker turns</option><option value="vtt">WebVTT</option></select></label>
-        </div>
-        <label>Source text <textarea id="source-text" rows="12" placeholder="Paste text here…" required></textarea></label>
-        <button type="submit">Preview units</button>
+    <section id="panel-sources" role="tabpanel" aria-labelledby="tab-sources">
+      <div class="section-heading"><h2>Sources</h2><button id="load-demo" type="button">Load demo</button></div>
+      <p class="muted">Import text locally. Save a project file to keep a portable copy of all sources, codes, memos, and history.</p>
+      <div id="source-list"></div>
+      <form id="source-editor" hidden>
+        <h3>Edit source</h3>
+        <div class="options"><label>Name <input id="edit-source-name" required></label><label>Type <select id="edit-source-type"><option value="fieldnote">Fieldnote</option><option value="writeup">Write-up</option><option value="focus_group">Focus group</option></select></label></div>
+        <label>Attributes, one key=value pair per line <textarea id="edit-source-attrs" rows="4" placeholder="setting=library"></textarea></label>
+        <button type="submit">Save source</button> <button id="cancel-source-edit" type="button">Cancel</button>
       </form>
-      <p id="status" role="status" aria-live="polite">No source imported.</p>
+      <details open><summary>Import a source</summary>
+        <form id="import-form">
+          <label>Source file <input id="file" type="file" accept=".txt,.md,.vtt"></label>
+          <div class="options">
+            <label>Source name <input id="source-name" value="Pasted source" required></label>
+            <label>Source type <select id="source-type"><option value="fieldnote">Fieldnote</option><option value="writeup">Write-up</option><option value="focus_group">Focus group</option></select></label>
+            <label>Unitizing mode <select id="mode"><option value="paragraphs">Paragraphs</option><option value="speakers">Speaker turns</option><option value="vtt">WebVTT</option></select></label>
+          </div>
+          <label>Source text <textarea id="source-text" rows="8" required placeholder="Paste text here…"></textarea></label>
+          <button type="submit">Import source</button>
+        </form>
+      </details>
     </section>
-    <section aria-labelledby="units-heading">
-      <h2 id="units-heading">Units</h2>
-      <ol id="units"></ol>
+    <section id="panel-code" role="tabpanel" aria-labelledby="tab-code" hidden>
+      <div class="filters">
+        <label>Source <select id="filter-source"></select></label>
+        <label>Code <select id="filter-code"></select></label>
+        <label>Filter coder <select id="filter-coder"><option value="">Any coder</option><option value="A">A</option><option value="llm">llm</option></select></label>
+        <label>Speaker <select id="filter-speaker"></select></label>
+        <label>Active layer <select id="coder"><option value="A">A · human</option><option value="llm">llm · machine</option></select></label>
+      </div>
+      <p id="layer-note" class="muted"></p>
+      <div class="coding-layout">
+        <aside aria-labelledby="codebook-heading">
+          <div class="section-heading"><h2 id="codebook-heading">Codebook</h2><button id="new-code" type="button">New code</button></div>
+          <p class="muted small">Select a name to inspect it. Apply or remove a code on the selected unit.</p>
+          <div id="code-tree"></div>
+          <form id="code-editor" hidden>
+            <h3 id="code-editor-heading">New code</h3>
+            <label>Name <input id="code-name" required></label>
+            <label>Parent <select id="code-parent"></select></label>
+            <div class="options"><label>Kind <select id="code-kind"><option value="nominal">Nominal</option><option value="rating">Rating</option></select></label><label>Scale maximum <input id="code-scale" type="number" min="1" step="1" value="5" required></label></div>
+            <label>Origin <select id="code-origin"><option value="emergent">Emergent</option><option value="a_priori">A priori</option></select></label>
+            <label>Definition <textarea id="code-definition" rows="3"></textarea></label>
+            <label>Include <textarea id="code-include" rows="2"></textarea></label>
+            <label>Exclude <textarea id="code-exclude" rows="2"></textarea></label>
+            <label>Example <textarea id="code-example" rows="2"></textarea></label>
+            <button type="submit">Save code</button> <button id="cancel-code-edit" type="button">Cancel</button>
+          </form>
+          <div id="code-detail"></div>
+        </aside>
+        <section class="unit-pane" aria-labelledby="units-heading">
+          <div class="section-heading"><h2 id="units-heading">Units</h2><span id="unit-count" class="muted small"></span></div>
+          <div class="unit-navigation"><button id="previous-unit" type="button">Previous</button> <button id="next-unit" type="button">Next</button> <span class="muted small">j / k or ↓ / ↑</span></div>
+          <ol id="units"></ol>
+        </section>
+        <aside aria-labelledby="memo-heading">
+          <h2 id="memo-heading">Memos</h2>
+          <label>Memo target <select id="memo-target"><option value="project">Project</option><option value="code">Selected code</option><option value="unit">Selected unit</option></select></label>
+          <p id="memo-context" class="muted small"></p>
+          <div id="memo-list"></div>
+          <form id="memo-form"><label>New memo <textarea id="memo-text" rows="7" required></textarea></label><button id="save-memo" type="submit">Add memo</button></form>
+          <p class="muted small">Save each memo before leaving this page. Drafts stay while switching selections.</p>
+        </aside>
+      </div>
     </section>
+    <section id="panel-codesheet" role="tabpanel" aria-labelledby="tab-codesheet" hidden><h2>Codesheet</h2><p>Unit-by-code tables arrive in Milestone 3. Coding and project saving are available now.</p></section>
+    <section id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden><h2>Analysis</h2><p>Frequencies, matrices, co-occurrence, word tools, and reliability tables arrive in Milestone 3.</p></section>
+    <section id="panel-export" role="tabpanel" aria-labelledby="tab-export" hidden><h2>Export</h2><p>CSV and LLM JSONL exchange arrive in Milestone 3. Use “Save project .json” above to download the complete project now.</p></section>
   </main>
-  <footer>Local import preview · Invented examples are in samples/</footer>
+  <footer>Local workspace · No network requests · Save your project file regularly · Invented examples in samples/</footer>
 </body>
 </html>
