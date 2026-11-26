@@ -1,0 +1,6 @@
+*.local.json
+*.jsonl
+codebook.json
+.test-tmp/
+.venv/
+__pycache__/
