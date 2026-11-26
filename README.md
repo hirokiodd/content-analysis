@@ -1,6 +1,6 @@
 # Content analysis
 
-A small local qualitative content analysis tool for COMM 552. Milestone 2 provides source management, a two-level codebook, human and machine coding layers, memos, project files, and local autosave. Analysis functions are available in the core API; their tables arrive in Milestone 3. The interface is English, monochrome, and supports system, light, and dark themes.
+A small local qualitative content analysis tool for COMM 552. Milestone 3 provides source management, a two-level codebook, human and machine coding layers, memos, project files, local autosave, analysis tables, CSV downloads, and blind LLM JSONL exchange. The interface is English, monochrome, and supports system, light, and dark themes.
 
 ## Open locally
 
@@ -15,7 +15,9 @@ You can also select **Load demo** to add all three invented sources, embedded in
 
 - **Sources:** import, list, rename, change type, and edit free text attributes. Attributes use one `key=value` pair per line. Deleting a source removes its units, codings, and unit memos after an in-page confirmation.
 - **Code:** a codebook tree on the left, units in the middle, and memos on the right. On smaller screens these panes stack. Select a unit by its heading or text. A selected unit has an inset marker and shaded background.
-- **Codesheet**, **Analysis**, and **Export:** placeholders for Milestone 3. Use the header's project save/load controls now.
+- **Codesheet:** a unit-by-code table for A or llm, including built-ins.
+- **Analysis:** frequencies, speaker/source-type matrices, co-occurrence, word frequency, KWIC, reliability, and disagreements.
+- **Export:** seven CSV tables, blind coding inputs, and previewed machine-coding imports.
 
 Create a code with **New code**, or select its name and choose **Edit code**. Codes have a name, parent, nominal/rating kind, rating maximum, a priori/emergent origin, definition, inclusion/exclusion criteria, and example. Only two levels are allowed. Move a code's children first before moving it under another code. Codes with existing codings cannot change kind or rating scale; remove those codings first.
 
@@ -29,7 +31,7 @@ Memos can target the project, selected code, or selected unit. Each target can h
 
 **A** is the human layer. **llm** is a read-only machine layer with only **Accept into A** and **Delete machine coding** actions on machine assignments. Both layers remain visible. Human chips are solid; machine chips are outlined, say **machine**, and show evidence when present, in both themes. Codebook and memo edits apply to the shared project regardless of active layer.
 
-Accept copies the machine value, evidence, and metadata into A with `meta.accepted_from_llm: true` and `meta.llm_ts`, leaving the original machine record intact. It refuses to overwrite an existing A coding. Remove that human coding first if you intend to replace it. Deleting a machine coding preserves the human copy. Machine assignments are never automatically accepted. This milestone can inspect machine codings loaded in a valid project file; JSONL import and the LLM CLI arrive later. No API keys belong in the browser.
+Accept copies the machine value, evidence, and metadata into A with `meta.accepted_from_llm: true` and `meta.llm_ts`, leaving the original machine record intact. It refuses to overwrite an existing A coding. Remove that human coding first if you intend to replace it. Deleting a machine coding preserves the human copy. Machine assignments are never automatically accepted. Import machine codings from JSONL in the Export tab, or load them in a valid project file. No API keys belong in the browser.
 
 Filter units by source, code, speaker (including no speaker), and the coder associated with the code filter. **Any coder** matches either layer. The active layer and filter coder are independent. With no code filter, the coder filter has no effect. Filters apply together; zero matching units show an empty state. **Code source** opens the source and resets code/speaker filters.
 
@@ -53,6 +55,98 @@ Unit shortcuts work in the Code tab and follow the active filters. They do not r
 - Every source/unit/code/coding/memo creation, edit, and deletion through the core commands appends a timestamped log entry, including merge cascades and machine acceptance. File loading preserves the saved log without adding entries. Unit text editing/deletion helpers are available to later UI work; this milestone defines units on import.
 
 Schema validation requires version 1, the six array collections, unique IDs, valid references, two-level hierarchy, the three protected built-ins, valid types and timestamps, correct word counts, and at most one coding per unit/code/coder. Ratings must be integers in range; nominal values must be `null`. Completed empty-review markers documented below are supported. Invalid files are rejected rather than silently repaired.
+
+## Codesheet and analysis tables
+
+**Codesheet** shows `unit_id`, source name, source type, speaker, word count, and one column per code. A nominal cell is 0 or 1. A rating cell is its assigned integer or blank when absent. Choose **A · human** or **llm · machine** independently of the active Code tab layer.
+
+Codesheet, Analysis, and Export share a report-unit selection: **All units** or **Current Code tab filter**. The latter uses the combined source/code/coder/speaker filters in Code. The context line reports the selected unit and word totals. Changing the filter and reopening a report refreshes it. The codesheet coder selection is also shared with its CSV export. Codebook exports always use the entire codebook.
+
+| Analysis table | Interpretation |
+| --- | --- |
+| Frequencies | One row per code and coder: units coded, total units/words, share of units, and rate per 1,000 words |
+| Code × speaker | Codes as rows, speakers as columns, with a separate no-speaker group; choose counts or rates |
+| Code × source type | Codes as rows, source types as columns; choose counts or rates |
+| Co-occurrence | Unordered, distinct code pairs in the same unit for the chosen coder, including zero-count pairs, shares, and rates |
+| Word frequency | Case-insensitive token counts after removing the saved stopwords |
+| Keyword in context | Exact single-token search with up to five words on each side, within its unit |
+| Reliability | Per non-built-in code: jointly reviewed `n`, `p_o`, `p_e`, and Cohen's kappa; displays `undefined` where applicable |
+| Disagreements | Unit text, A and llm code sets, and machine evidence, restricted to jointly reviewed units |
+
+Frequencies always show both coders. Matrices and co-occurrence have their own coder selector. Descriptive tables include built-ins and treat rating assignments as presence. Matrix rates use words in the corresponding speaker/source-type group. Reliability and disagreements exclude built-ins and compare presence/absence, so different rating values alone are not disagreements. Selecting a unit in Disagreements or KWIC opens it in Code and clears the Code filters so it is visible.
+
+Edit the stopword textarea and choose **Save stopwords**. Words are separated by whitespace, normalized like word-frequency tokens, and deduplicated. The array is saved in `project.settings.stopwords`, survives project-file/local-autosave round trips, and changes are logged as `settings.stopwords.edit`. An empty list disables stopword removal. Until saved, edits are form drafts. The keyword query and report controls are session controls and do not enter the project file.
+
+## CSV downloads
+
+The Export tab downloads each table with a Blob and an `a[download]` link. CSV uses a UTF-8 BOM, comma delimiters, CRLF row endings, and RFC 4180 escaping: fields containing commas, quotes, or line breaks are quoted, and embedded quotes are doubled. Values retain their full numeric precision; on-screen decimals are rounded to six places. Empty denominators produce zero rates and shares. Undefined reliability statistics are the literal text `undefined` in CSV as well as the UI.
+
+| File | Contents |
+| --- | --- |
+| `codebook.csv` | All codes, including built-ins, origins, and definitions/inclusion/exclusion/examples |
+| `codesheet.csv` | Selected units and chosen coder; code headers contain both ID and name |
+| `frequencies.csv` | Selected units, both coders, counts, shares, and rates |
+| `matrix.csv` | Both speaker and source-type dimensions in long format, both coders, group denominators, counts, shares, and rates |
+| `cooccurrence.csv` | Both coders, distinct code-ID pairs, denominators, counts, shares, and rates |
+| `reliability.csv` | Non-built-in codes, overlap size, 2×2 counts, agreement, kappa, and undefined reason |
+| `disagreements.csv` | Unit text, code-ID arrays, and machine evidence; arrays are JSON inside CSV cells |
+
+## LLM exchange contract
+
+See the [LLM coder CLI guide](llm_coder/README.md) for the separate local coding tool. No API keys or network requests belong in this browser app.
+
+### Export blind coding inputs
+
+**Download units.jsonl** has its own **All units / Current Code tab filter** selection. UTF-8 JSONL contains one object per line and a final newline; an empty selection produces an empty file. Each object has exactly these fields, with no coding or memos:
+
+```json
+{"unit_id":"u1","source_id":"s1","source_type":"fieldnote","speaker":null,"text":"An invented visitor reads the shelf sign.","word_count":8}
+```
+
+`source_type` is `fieldnote`, `writeup`, or `focus_group`; `speaker` is a string or `null`. Word count uses whitespace tokens. The text and metadata are the selected project's values.
+
+**Download codebook.json** always exports all non-built-in codes:
+
+```json
+{
+  "codebook_version": "<12 lowercase hex characters>",
+  "exported_at": "2026-11-26T00:00:00.000Z",
+  "codes": [
+    {
+      "id": "c4",
+      "name": "Shared learning",
+      "parent_id": null,
+      "kind": "nominal",
+      "scale_max": 5,
+      "definition": "An invented participant describes learning with another person.",
+      "include": "Explicit descriptions of learning together.",
+      "exclude": "Working alone without learning.",
+      "example": "We read the label together."
+    }
+  ]
+}
+```
+
+The codebook version is the first 12 hex characters of SHA-256 over the canonical JSON of `codes` only. Canonicalization sorts object keys recursively in ascending order, keeps array order as exported (project code order), emits compact JSON with no separator whitespace, retains Unicode characters, and hashes UTF-8 bytes. `exported_at`, built-ins, origin, and all codings are outside the hash. With this fixed schema, Python's equivalent is `json.dumps(codes, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`. The app uses a synchronous pure-JavaScript SHA-256 implementation, including on `file://`, without relying on `crypto.subtle`.
+
+### Preview and import machine codings
+
+Choose a `.jsonl` file or paste its contents, then select **Preview import**. Each nonblank line must be a JSON object with the following fields:
+
+```json
+{"unit_id":"u1","code_id":"c4","coder":"llm","value":null,"evidence":"reads the shelf sign","meta":{"model":"your-model","codebook_version":"your-export-version"},"ts":"2026-11-26T00:00:00.000Z"}
+```
+
+- `unit_id` and a non-null `code_id` must exist in the current project. `coder` must be exactly `llm`; A records are rejected.
+- Nominal `value` must be `null`; a rating `value` must be an integer from 1 to that code's `scale_max`.
+- `evidence` must be a string, `meta` an object, and `ts` a parseable timestamp. Metadata is preserved, including model, temperature, prompt-template hash, and codebook version when supplied. Evidence is shown as text; exact-quote verification belongs to the CLI.
+- A completed empty review uses `code_id: null`, `value: null`, and `meta.reviewed: true`. It establishes review coverage without assigning a code.
+- Blank lines are ignored. Malformed JSON and invalid records are skipped with their line numbers and reasons. For a repeated unit/code key, the first valid line wins and later duplicates are skipped.
+- Preview lists added/replaced/skipped counts, the action for each valid line, reasons for every skipped line, and warnings when a supplied `meta.codebook_version` differs from the current codebook. A mismatch warns but does not block valid records.
+
+Nothing changes until **Commit valid machine records**. Commit adds new llm unit/code records and replaces matching llm records. It preserves every A record and all machine records not mentioned in the import. **An empty-review marker does not erase old machine codes**; a warning identifies this conflict, and unwanted machine codes can be removed explicitly in Code. Cancel the preview to leave the project unchanged. Editing the pasted input cancels its preview. If codes, units, or codings change after preview, commit refuses the stale preview and asks for another preview. Project replacement also clears the preview.
+
+Each committed coding creation/replacement enters history with its record and previous value when applicable. A final `llm.import` entry records added/replaced/skipped counts, imported model names and codebook versions, the current codebook version, and warnings. Machine records remain labeled and reversible through the existing Code tab actions.
 
 ## Data privacy
 
@@ -104,6 +198,15 @@ console.log(QCA.frequencies(project));
 - `saveMemo(project, targetType, targetId, text, optionalId)` and `deleteMemo(project, id)` log memo changes. Project targets use `null`; code/unit targets use their IDs.
 - `filterUnits(project, {source_id, speaker, code_id, coder})` filters without mutation. Omit `coder` to match any layer; it only applies when `code_id` is given.
 - `validateProject(project)` returns `{valid, errors}` without mutation. `serializeProject(project)` validates then returns JSON; `parseProject(text)` parses and validates a replacement object. Invalid serialization or parsing throws a readable error. Extra metadata is retained through JSON round-trips.
+
+### Analysis and exchange helpers
+
+- `codesheet(project, coder)` returns metadata plus a `values` array aligned with `project.codes`, including built-ins.
+- `csv(rows)` serializes arrays of cells to BOM-prefixed CSV; `exportCSVs(project, coder)` returns the seven named CSV strings.
+- `exportUnitsJSONL(project, filters)` uses the same filters as `filterUnits`; `exportCodebook(project, optionalTimestamp)` returns the versioned blind codebook object.
+- `canonicalJSON(value)` and `sha256(text)` supply the portable codebook hash.
+- `previewLLMImport(project, text)` returns valid entries, counts, skipped line reasons, warnings, and a project signature without mutation. `applyLLMImport(project, preview)` checks staleness, revalidates the original text, applies only machine records, and logs the import.
+- `setStopwords(project, words)` saves a normalized array in settings and logs changes.
 
 ### Statistics and denominators
 
