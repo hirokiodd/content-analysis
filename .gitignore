@@ -1,0 +1,10 @@
+data/
+*.vtt
+*.jsonl
+projects/*.json
+!samples/**
+.DS_Store
+__pycache__/
+.venv/
+.env
+.cache/
