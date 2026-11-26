@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 module.exports = function workspace(options = {}) {
   const ids = new Map(), storage = new Map(Object.entries(options.storage || {}));
-  const downloads = [], revoked = [];
+  const downloads = [], revoked = [], blobs = new Map();
   let document;
   class Element {
     constructor(tag) {
@@ -30,7 +30,7 @@ module.exports = function workspace(options = {}) {
       for (const fn of this.listeners[name] || []) fn.call(this, event);
       return event;
     }
-    click() { if (!this.disabled) { if (this.tagName === 'A') downloads.push({ ...this.attrs }); this.emit('click'); } }
+    click() { if (!this.disabled) { if (this.tagName === 'A') downloads.push({ ...this.attrs, blob: blobs.get(this.attrs.href) }); this.emit('click'); } }
     focus() { document.activeElement = this; }
     scrollIntoView() {}
     remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this); }
@@ -64,7 +64,7 @@ module.exports = function workspace(options = {}) {
     setItem(key, value) { if (options.storageFails) throw Error('quota exceeded'); storage.set(key, value); }
   };
   const sandbox = { document, localStorage, FileReader, Blob,
-    URL: { createObjectURL: () => 'blob:smoke-project', revokeObjectURL: url => revoked.push(url) },
+    URL: { createObjectURL: blob => { const url = 'blob:smoke-' + blobs.size; blobs.set(url, blob); return url; }, revokeObjectURL: url => revoked.push(url) },
     setTimeout: fn => fn() };
   sandbox.window = sandbox;
   vm.createContext(sandbox);

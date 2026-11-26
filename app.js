@@ -76,6 +76,7 @@
       byId('tab-' + tab).tabIndex = tab === name ? 0 : -1;
       byId('panel-' + tab).hidden = tab !== name;
     });
+    renderReports();
   }
   tabs.forEach(function (tab, index) {
     byId('tab-' + tab).addEventListener('click', function () { switchTab(tab); });
@@ -337,7 +338,158 @@
   [['filter-source', 'source'], ['filter-code', 'filterCode'], ['filter-speaker', 'speaker'], ['filter-coder', 'filterCoder'], ['coder', 'coder']].forEach(function (pair) {
     byId(pair[0]).addEventListener('change', function () { state[pair[1]] = this.value; reconcile(); renderCoding(); });
   });
-  function render() { renderSources(); renderCoding(); }
+  var report = { scope:'all', coder:'A', analysisCoder:'A', measure:'units_coded', query:'' };
+  var llmPreview = null, llmRead = 0;
+  function reportProject() {
+    return report.scope === 'filtered' ? Object.assign({},project,{ units:visibleUnits() }) : project;
+  }
+  function reportContext() {
+    var p = reportProject();
+    return (report.scope === 'filtered' ? 'Current Code tab filter' : 'All units') + ': ' + p.units.length + ' / ' + project.units.length + ' units · ' +
+      p.units.reduce(function (sum,u) { return sum+u.word_count; },0) + ' words. Change filters in the Code tab.';
+  }
+  function numeric(value) { return value === null ? 'undefined' : Number.isInteger(value) ? String(value) : value.toFixed(6).replace(/0+$/,'').replace(/\.$/,''); }
+  function column(key,label) { return { key:key, label:label || key }; }
+  function table(id,caption,columns,rows) {
+    var host = byId(id); empty(host);
+    var node = el('table'), head = el('thead'), tr = el('tr'), body = el('tbody');
+    node.appendChild(el('caption',caption));
+    columns.forEach(function (c) { tr.appendChild(el('th',c.label,{ scope:'col' })); });
+    head.appendChild(tr); node.appendChild(head);
+    rows.forEach(function (row) {
+      var line = el('tr');
+      columns.forEach(function (c) {
+        var td = el('td'), value = c.get ? c.get(row) : row[c.key];
+        if (value && typeof value === 'object' && value.tagName) td.appendChild(value);
+        else td.textContent = value == null ? '' : String(value);
+        line.appendChild(td);
+      });
+      body.appendChild(line);
+    });
+    node.appendChild(body); host.appendChild(node);
+    if (!rows.length) host.appendChild(el('p','No matching rows.',{ class:'empty' }));
+  }
+  function codeNames(ids) {
+    return ids.map(function (id) { var c=project.codes.find(function (v) { return v.id===id; }); return c ? c.name + ' (' + id + ')' : id; }).join(', ');
+  }
+  function unitLink(id) {
+    return button(id,function () {
+      state.source=''; state.filterCode=''; state.speaker=''; state.filterCoder=''; state.unit=id;
+      reconcile(); renderCoding(); switchTab('code');
+      var node=byId('unit-'+id); if (node) node.scrollIntoView({ block:'nearest' });
+    },{ 'aria-label':'Inspect unit '+id });
+  }
+  function renderCodesheet() {
+    byId('sheet-coder').value=report.coder; byId('sheet-scope').value=report.scope;
+    byId('sheet-context').textContent=reportContext()+' Coder: '+report.coder+(report.coder==='llm' ? ' · machine.' : ' · human.');
+    var cols=[column('unit_id'),column('source'),column('source_type','Source type'),column('speaker'),column('word_count')];
+    project.codes.forEach(function (c,i) { cols.push({ label:c.name+' ('+c.id+')',get:function (r) { return r.values[i]; } }); });
+    table('codesheet-table','Codesheet · '+report.coder,cols,QCA.codesheet(reportProject(),report.coder));
+  }
+  function renderMatrix(p,dimension,id) {
+    var rows=QCA.matrix(p,dimension,{ coders:[report.analysisCoder] });
+    var groups=Array.from(new Set(rows.map(function (r) { return r.group; })));
+    var lookup=new Map(rows.map(function (r) { return [JSON.stringify([r.code_id,r.group]),r[report.measure]]; }));
+    var cols=[column('name','Code')].concat(groups.map(function (g) {
+      return { label:g===null?'No speaker':g,get:function (code) { return numeric(lookup.get(JSON.stringify([code.id,g])) || 0); } };
+    }));
+    table(id,(dimension==='speaker'?'Speaker':'Source type')+' matrix · '+report.analysisCoder+' · '+(report.measure==='units_coded'?'counts':'rate per 1,000 words'),cols,p.units.length?p.codes:[]);
+  }
+  function renderKWIC() {
+    table('kwic-table','KWIC · '+(report.query || 'enter a single word'),[
+      { label:'Unit',get:function (r) { return unitLink(r.unit_id); } },column('speaker'),column('before','Before'),column('keyword','Keyword'),column('after','After')
+    ],QCA.kwic(reportProject(),report.query));
+  }
+  function renderAnalysis() {
+    var p=reportProject();
+    byId('analysis-scope').value=report.scope; byId('analysis-coder').value=report.analysisCoder; byId('matrix-measure').value=report.measure;
+    byId('analysis-context').textContent=reportContext();
+    table('frequencies-table','Frequencies · both coders',[column('code_name','Code'),column('coder','Coder'),column('units_coded','Units coded'),column('total_units','Total units'),column('total_words','Total words'),
+      { label:'Share of units',get:function (r) { return numeric(r.share); } },{ label:'Rate per 1,000 words',get:function (r) { return numeric(r.rate_per_1000_words); } }],QCA.frequencies(p));
+    renderMatrix(p,'speaker','speaker-matrix'); renderMatrix(p,'source_type','type-matrix');
+    table('cooccurrence-table','Same-unit code pairs · '+report.analysisCoder,[
+      { label:'Code A',get:function (r) { return codeNames([r.code_a]); } },{ label:'Code B',get:function (r) { return codeNames([r.code_b]); } },column('units_coded','Units together'),
+      { label:'Share of units',get:function (r) { return numeric(r.share); } },{ label:'Rate per 1,000 words',get:function (r) { return numeric(r.rate_per_1000_words); } }
+    ],QCA.cooccurrence(p,{ coders:[report.analysisCoder] }));
+    byId('stopwords').value=(project.settings && project.settings.stopwords || QCA.DEFAULT_STOPWORDS).join('\n');
+    table('words-table','Word frequency',[column('word','Word'),column('count','Count')],QCA.wordFrequency(p,{ stopwords:project.settings && project.settings.stopwords || QCA.DEFAULT_STOPWORDS }));
+    renderKWIC();
+    table('reliability-table','Presence/absence reliability · built-ins excluded',[column('code_name','Code'),column('n','n'),
+      { label:'p_o',get:function (r) { return numeric(r.p_o); } },{ label:'p_e',get:function (r) { return numeric(r.p_e); } },{ label:'Kappa',get:function (r) { return numeric(r.kappa); } },column('reason','Undefined reason')],QCA.reliability(p));
+    table('disagreements-table','Disagreements on jointly reviewed units',[
+      { label:'Unit',get:function (r) { return unitLink(r.unit_id); } },column('text','Unit text'),
+      { label:'A codes',get:function (r) { return codeNames(r.a_codes); } },{ label:'llm codes · machine',get:function (r) { return codeNames(r.llm_codes); } },
+      { label:'llm evidence',get:function (r) { return r.llm_evidence.map(function (c) { return codeNames([c.code_id])+': '+c.evidence; }).join('\n'); } }
+    ],QCA.disagreements(p));
+  }
+  function download(text,name,type) {
+    var url=URL.createObjectURL(new Blob([text],{ type:type }));
+    var link=el('a',null,{ href:url,download:name }); document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); },1000);
+    byId('status').textContent='Download requested: '+name;
+  }
+  function renderExport() {
+    byId('export-scope').value=report.scope; byId('export-coder').value=report.coder; byId('export-context').textContent=reportContext();
+    byId('codebook-version').textContent='Current codebook version: '+QCA.exportCodebook(project).codebook_version;
+    var host=byId('csv-downloads'); empty(host);
+    ['codebook','codesheet','frequencies','matrix','cooccurrence','reliability','disagreements'].forEach(function (name) {
+      host.appendChild(button('Download '+name+'.csv',function () {
+        clearError(); try { download(QCA.exportCSVs(reportProject(),report.coder)[name],name+'.csv','text/csv;charset=utf-8'); } catch (error) { showError(error); }
+      }));
+    });
+  }
+  function renderReports() {
+    if (state.tab==='codesheet') renderCodesheet();
+    else if (state.tab==='analysis') renderAnalysis();
+    else if (state.tab==='export') renderExport();
+  }
+  ['sheet-scope','analysis-scope','export-scope'].forEach(function (id) { byId(id).addEventListener('change',function () { report.scope=this.value; renderReports(); }); });
+  ['sheet-coder','export-coder'].forEach(function (id) { byId(id).addEventListener('change',function () { report.coder=this.value; renderReports(); }); });
+  byId('analysis-coder').addEventListener('change',function () { report.analysisCoder=this.value; renderAnalysis(); });
+  byId('matrix-measure').addEventListener('change',function () { report.measure=this.value; renderAnalysis(); });
+  byId('stopwords-form').addEventListener('submit',function (event) {
+    event.preventDefault(); var words=byId('stopwords').value.trim().split(/\s+/u).filter(Boolean);
+    mutate(function () { QCA.setStopwords(project,words); },'Project stopwords saved.');
+  });
+  byId('kwic-form').addEventListener('submit',function (event) {
+    event.preventDefault(); report.query=byId('kwic-query').value.trim(); renderKWIC();
+  });
+  byId('export-units').addEventListener('click',function () {
+    clearError(); try {
+      var p=byId('units-export-scope').value==='filtered'?Object.assign({},project,{ units:visibleUnits() }):project;
+      download(QCA.exportUnitsJSONL(p),'units.jsonl','application/x-ndjson;charset=utf-8');
+    } catch (error) { showError(error); }
+  });
+  byId('export-codebook').addEventListener('click',function () {
+    clearError(); try { download(JSON.stringify(QCA.exportCodebook(project),null,2)+'\n','codebook.json','application/json'); } catch (error) { showError(error); }
+  });
+  function cancelLLMPreview() { llmPreview=null; byId('llm-preview').hidden=true; byId('llm-commit').disabled=true; }
+  byId('llm-cancel').addEventListener('click',cancelLLMPreview);
+  byId('llm-text').addEventListener('input',function () { ++llmRead; cancelLLMPreview(); });
+  byId('llm-file').addEventListener('change',function () {
+    var file=this.files[0],token=++llmRead; this.value=''; cancelLLMPreview(); if (!file) return;
+    readText(file,function (text) { if (token!==llmRead) return; byId('llm-text').value=text; byId('status').textContent='Machine file read. Preview it before committing.'; },showError);
+  });
+  byId('llm-preview-form').addEventListener('submit',function (event) {
+    event.preventDefault(); clearError();
+    try {
+      llmPreview=QCA.previewLLMImport(project,byId('llm-text').value);
+      byId('llm-summary').textContent=llmPreview.added+' added · '+llmPreview.replaced+' replaced · '+llmPreview.skipped.length+' skipped. No changes committed.';
+      var warnings=byId('llm-warnings'); empty(warnings); llmPreview.warnings.forEach(function (w) { warnings.appendChild(el('p',w)); });
+      var rows=llmPreview.entries.map(function (e) { return { line:e.line,status:e.action,unit:e.coding.unit_id,code:e.coding.code_id===null?'Empty review':e.coding.code_id,reason:'' }; })
+        .concat(llmPreview.skipped.map(function (e) { return { line:e.line,status:'skipped',unit:'',code:'',reason:e.reason }; })).sort(function (a,b) { return a.line-b.line; });
+      table('llm-preview-table','Line-by-line validation',[column('line','Line'),column('status','Action'),column('unit','Unit'),column('code','Code'),column('reason','Reason')],rows);
+      byId('llm-preview').hidden=false; byId('llm-commit').disabled=!llmPreview.entries.length;
+    } catch (error) { cancelLLMPreview(); showError(error); }
+  });
+  byId('llm-commit').addEventListener('click',function () {
+    mutate(function () {
+      var summary=QCA.applyLLMImport(project,llmPreview); cancelLLMPreview();
+      byId('status').textContent='Machine import committed: '+summary.added+' added · '+summary.replaced+' replaced · '+summary.skipped.length+' skipped. Human codings preserved; model/version metadata recorded in history.';
+    });
+  });
+
+  function render() { renderSources(); renderCoding(); renderReports(); }
 
   byId('save-project').addEventListener('click', function () {
     clearError();
@@ -359,6 +511,7 @@
         var loaded = QCA.parseProject(text);
         clearError();
         confirmAction('Replace the current workspace with “' + file.name + '”? The file replaces local autosave, including all history. Unsaved drafts will be discarded.', function () {
+          cancelLLMPreview(); ++llmRead;
           project = loaded; drafts = Object.create(null); state.source = ''; state.speaker = ''; state.filterCode = ''; state.unit = null; state.code = null;
           byId('source-editor').hidden = true; byId('code-editor').hidden = true; reconcile(); autosave(); render();
           byId('status').textContent = 'Loaded project file. It replaces the local autosave.';

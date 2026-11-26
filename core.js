@@ -479,6 +479,8 @@
     function timestamp(v) { return str(v) && Number.isFinite(Date.parse(v)); }
     if (!record(project)) return { valid: false, errors: ['Project must be an object'] };
     check(project.version === 1, 'Project version must be 1');
+    if (project.settings !== undefined) check(record(project.settings) && (project.settings.stopwords === undefined ||
+      Array.isArray(project.settings.stopwords) && project.settings.stopwords.every(str)), 'Invalid stopword settings');
     var collections = ['sources', 'units', 'codes', 'codings', 'memos', 'log'];
     collections.forEach(function (key) { check(Array.isArray(project[key]), key + ' must be an array'); });
     if (errors.length) return { valid: false, errors: errors };
@@ -542,7 +544,193 @@
     return project;
   }
 
-  return { updateSource: updateSource, deleteSource: deleteSource, updateUnit: updateUnit, deleteUnit: deleteUnit,
+  // Canonical JSON sorts object keys recursively; array order is significant.
+  function canonicalJSON(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonicalJSON).join(',') + ']';
+    if (record(value)) return '{' + Object.keys(value).sort().map(function (key) {
+      return JSON.stringify(key) + ':' + canonicalJSON(value[key]);
+    }).join(',') + '}';
+    return JSON.stringify(value);
+  }
+  // Small synchronous SHA-256 so codebook versions also work on file:// without SubtleCrypto.
+  function sha256(text) {
+    var bytes = [];
+    Array.from(String(text)).forEach(function (char) {
+      var cp = char.codePointAt(0);
+      if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
+      if (cp < 128) bytes.push(cp);
+      else if (cp < 2048) bytes.push(192 | cp >> 6, 128 | cp & 63);
+      else if (cp < 65536) bytes.push(224 | cp >> 12, 128 | cp >> 6 & 63, 128 | cp & 63);
+      else bytes.push(240 | cp >> 18, 128 | cp >> 12 & 63, 128 | cp >> 6 & 63, 128 | cp & 63);
+    });
+    var bitLength = bytes.length * 8;
+    bytes.push(128);
+    while (bytes.length % 64 !== 56) bytes.push(0);
+    var high = Math.floor(bitLength / 0x100000000), low = bitLength >>> 0;
+    [high, low].forEach(function (word) { bytes.push(word >>> 24, word >>> 16 & 255, word >>> 8 & 255, word & 255); });
+    var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    var k = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    function rotr(x, n) { return x >>> n | x << 32 - n; }
+    for (var offset = 0; offset < bytes.length; offset += 64) {
+      var w = [];
+      for (var i = 0; i < 16; i++) w[i] = bytes[offset+i*4] << 24 | bytes[offset+i*4+1] << 16 | bytes[offset+i*4+2] << 8 | bytes[offset+i*4+3];
+      for (i = 16; i < 64; i++) {
+        var x = w[i-15], y = w[i-2];
+        w[i] = (w[i-16] + (rotr(x,7)^rotr(x,18)^x>>>3) + w[i-7] + (rotr(y,17)^rotr(y,19)^y>>>10)) | 0;
+      }
+      var a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], v=h[7];
+      for (i = 0; i < 64; i++) {
+        var t1 = (v + (rotr(e,6)^rotr(e,11)^rotr(e,25)) + (e&f ^ ~e&g) + k[i] + w[i]) | 0;
+        var t2 = ((rotr(a,2)^rotr(a,13)^rotr(a,22)) + (a&b ^ a&c ^ b&c)) | 0;
+        v=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0;
+      }
+      [a,b,c,d,e,f,g,v].forEach(function (value, j) { h[j] = (h[j] + value) | 0; });
+    }
+    return h.map(function (value) { return (value >>> 0).toString(16).padStart(8, '0'); }).join('');
+  }
+  function exportCodebook(project, timestamp) {
+    var codes = project.codes.filter(function (c) { return !c.builtin; }).map(function (c) {
+      var out = {};
+      ['id','name','parent_id','kind','scale_max','definition','include','exclude','example'].forEach(function (key) { out[key] = c[key]; });
+      return out;
+    });
+    return { codebook_version: sha256(canonicalJSON(codes)).slice(0,12),
+      exported_at: timestamp || new Date().toISOString(), codes: codes };
+  }
+  function exportUnitsJSONL(project, options) {
+    var sources = new Map(project.sources.map(function (s) { return [s.id,s]; }));
+    var lines = filterUnits(project, options).map(function (u) {
+      return JSON.stringify({ unit_id: u.id, source_id: u.source_id, source_type: sources.get(u.source_id).type,
+        speaker: u.speaker, text: u.text, word_count: u.word_count });
+    });
+    return lines.length ? lines.join('\n') + '\n' : '';
+  }
+  function codesheet(project, coder) {
+    if (['A','llm'].indexOf(coder) < 0) throw new Error('Invalid coder');
+    var sources = new Map(project.sources.map(function (s) { return [s.id,s]; }));
+    var assignments = new Map(project.codings.filter(function (c) { return c.coder === coder; })
+      .map(function (c) { return [JSON.stringify([c.unit_id,c.code_id]),c]; }));
+    return project.units.map(function (u) {
+      var source = sources.get(u.source_id);
+      return { unit_id: u.id, source: source.name, source_type: source.type, speaker: u.speaker,
+        word_count: u.word_count, values: project.codes.map(function (code) {
+          var c = assignments.get(JSON.stringify([u.id,code.id]));
+          return code.kind === 'rating' ? (c ? c.value : '') : (c ? 1 : 0);
+        }) };
+    });
+  }
+  function csv(rows) {
+    return '\uFEFF' + rows.map(function (row) {
+      return row.map(function (value) {
+        var text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+        return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+      }).join(',');
+    }).join('\r\n') + '\r\n';
+  }
+  function exportCSVs(project, coder) {
+    coder = coder || 'A';
+    function objects(rows, fields) { return csv([fields].concat(rows.map(function (r) { return fields.map(function (f) { return r[f]; }); }))); }
+    var stats = ['code_id','code_name','coder','units_coded','total_units','total_words','share','rate_per_1000_words'];
+    var rel = reliability(project).map(function (r) {
+      return Object.assign({}, r, r.table, { p_o: r.p_o === null ? 'undefined' : r.p_o,
+        p_e: r.p_e === null ? 'undefined' : r.p_e, kappa: r.kappa === null ? 'undefined' : r.kappa });
+    });
+    return {
+      codebook: objects(project.codes, ['id','name','parent_id','kind','scale_max','origin','definition','include','exclude','example','builtin']),
+      codesheet: csv([['unit_id','source','source_type','speaker','word_count'].concat(project.codes.map(function (c) { return c.id + ': ' + c.name; }))]
+        .concat(codesheet(project,coder).map(function (r) { return [r.unit_id,r.source,r.source_type,r.speaker,r.word_count].concat(r.values); }))),
+      frequencies: objects(frequencies(project),stats),
+      matrix: objects(matrix(project,'speaker').concat(matrix(project,'source_type')), ['dimension','group'].concat(stats)),
+      cooccurrence: objects(cooccurrence(project), ['code_a','code_b','coder','units_coded','total_units','total_words','share','rate_per_1000_words']),
+      reliability: objects(rel, ['code_id','code_name','n','both','a_only','llm_only','neither','p_o','p_e','kappa','status','reason']),
+      disagreements: objects(disagreements(project), ['unit_id','source_id','speaker','text','a_codes','llm_codes','llm_evidence'])
+    };
+  }
+  function setStopwords(project, words) {
+    if (!Array.isArray(words) || !words.every(function (w) { return typeof w === 'string'; })) throw new Error('Stopwords must be text');
+    var cleaned = Array.from(new Set(words.map(tokenKey).filter(Boolean)));
+    var before = project.settings && project.settings.stopwords || DEFAULT_STOPWORDS;
+    if (JSON.stringify(before) === JSON.stringify(cleaned)) return;
+    if (!project.settings) project.settings = {};
+    project.settings.stopwords = cleaned;
+    appendLog(project,'settings.stopwords.edit',{ before: before, after: cleaned });
+  }
+  function importSignature(project) {
+    return sha256(canonicalJSON({ codes: project.codes, units: project.units, codings: project.codings }));
+  }
+  function previewLLMImport(project, text) {
+    var version = exportCodebook(project).codebook_version;
+    var units = new Set(project.units.map(function (u) { return u.id; }));
+    var codes = new Map(project.codes.map(function (c) { return [c.id,c]; }));
+    var existing = new Set(project.codings.filter(function (c) { return c.coder === 'llm'; })
+      .map(function (c) { return JSON.stringify([c.unit_id,c.code_id]); }));
+    var seen = new Set(), warnings = new Set(), entries = [], skipped = [], added = 0, replaced = 0;
+    normalize(text).split('\n').forEach(function (line, index) {
+      if (!line.trim()) return;
+      try {
+        var c;
+        try { c = JSON.parse(line); } catch (error) { throw new Error('Invalid JSON'); }
+        if (!record(c)) throw new Error('Expected an object');
+        if (!units.has(c.unit_id)) throw new Error('Unknown unit_id');
+        if (c.coder !== 'llm') throw new Error('coder must be llm; human codings are never imported');
+        if (!record(c.meta)) throw new Error('meta must be an object');
+        if (typeof c.evidence !== 'string') throw new Error('evidence must be text');
+        if (typeof c.ts !== 'string' || !Number.isFinite(Date.parse(c.ts))) throw new Error('ts must be a valid timestamp');
+        var code = codes.get(c.code_id);
+        if (c.code_id === null) {
+          if (c.meta.reviewed !== true || c.value !== null) throw new Error('Empty review requires meta.reviewed true and value null');
+        } else {
+          if (!code) throw new Error('Unknown code_id');
+          if (code.kind === 'rating' ? !Number.isInteger(c.value) || c.value < 1 || c.value > code.scale_max : c.value !== null) {
+            throw new Error(code.kind === 'rating' ? 'Rating value must be an integer from 1 to ' + code.scale_max : 'Nominal value must be null');
+          }
+        }
+        var key = JSON.stringify([c.unit_id,c.code_id]);
+        if (seen.has(key)) throw new Error('Duplicate unit/code in file; first valid line wins');
+        seen.add(key);
+        var coding = { unit_id:c.unit_id, code_id:c.code_id, coder:'llm', value:c.value, evidence:c.evidence, meta:copy(c.meta), ts:c.ts };
+        var action = existing.has(key) ? 'replaced' : 'added';
+        if (action === 'added') added++; else replaced++;
+        entries.push({ line:index+1, action:action, coding:coding });
+        if (c.meta.codebook_version && c.meta.codebook_version !== version) warnings.add('Codebook version mismatch: ' + c.meta.codebook_version + ' (current ' + version + ')');
+      } catch (error) { skipped.push({ line:index+1, reason:error.message }); }
+    });
+    entries.filter(function (e) { return e.coding.code_id === null; }).forEach(function (e) {
+      if (project.codings.concat(entries.map(function (v) { return v.coding; })).some(function (c) {
+        return c.coder === 'llm' && c.unit_id === e.coding.unit_id && c.code_id !== null;
+      })) warnings.add('Empty review for ' + e.coding.unit_id + ' does not remove existing or supplied machine assignments. Remove unwanted machine codes explicitly.');
+    });
+    return { text:String(text), signature:importSignature(project), entries:entries, added:added, replaced:replaced,
+      skipped:skipped, warnings:Array.from(warnings), codebook_version:version };
+  }
+  function applyLLMImport(project, preview) {
+    if (!preview || preview.signature !== importSignature(project)) throw new Error('Project changed. Preview this import again before committing.');
+    // Revalidate from the original text rather than trusting mutable preview entries.
+    var fresh = previewLLMImport(project,preview.text);
+    fresh.entries.forEach(function (entry) {
+      var c = entry.coding;
+      var old = project.codings.find(function (v) { return v.coder === 'llm' && v.unit_id === c.unit_id && v.code_id === c.code_id; });
+      if (old) { var before = copy(old); Object.assign(old,copy(c)); appendLog(project,'coding.edit',{ before:before, after:old, reason:'llm_import' }); }
+      else { project.codings.push(copy(c)); appendLog(project,'coding.create',{ coding:c, reason:'llm_import' }); }
+    });
+    appendLog(project,'llm.import',{ added:fresh.added, replaced:fresh.replaced, skipped:fresh.skipped.length,
+      models:Array.from(new Set(fresh.entries.map(function (e) { return e.coding.meta.model; }).filter(Boolean))),
+      codebook_versions:Array.from(new Set(fresh.entries.map(function (e) { return e.coding.meta.codebook_version; }).filter(Boolean))),
+      current_codebook_version:fresh.codebook_version, warnings:fresh.warnings });
+    return fresh;
+  }
+
+  return { canonicalJSON: canonicalJSON, sha256: sha256, exportCodebook: exportCodebook,
+    exportUnitsJSONL: exportUnitsJSONL, codesheet: codesheet, csv: csv, exportCSVs: exportCSVs,
+    setStopwords: setStopwords, previewLLMImport: previewLLMImport, applyLLMImport: applyLLMImport,
+    updateSource: updateSource, deleteSource: deleteSource, updateUnit: updateUnit, deleteUnit: deleteUnit,
     saveCode: saveCode, deleteCode: deleteCode, mergeCodes: mergeCodes, setCoding: setCoding,
     deleteCoding: deleteCoding, acceptLLMCoding: acceptLLMCoding, saveMemo: saveMemo, deleteMemo: deleteMemo,
     filterUnits: filterUnits, validateProject: validateProject, serializeProject: serializeProject, parseProject: parseProject,

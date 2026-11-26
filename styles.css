@@ -86,3 +86,16 @@ footer { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 3rem;
   .unit-pane { border: 0; padding: 1.5rem 0; }
   nav button { padding: .7rem .6rem; }
 }
+.table-scroll { overflow: auto; max-height: 32rem; margin: .7rem 0 2rem; border-bottom: 1px solid var(--line); }
+table { width: 100%; border-collapse: collapse; font-size: .82rem; font-variant-numeric: tabular-nums; }
+caption { text-align: left; font-weight: 500; color: var(--subtle); padding: .5rem 0; }
+th, td { text-align: left; vertical-align: top; border-top: 1px solid var(--line); padding: .6rem .8rem; white-space: pre-wrap; min-width: 5rem; overflow-wrap: anywhere; }
+thead th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+th { font-weight: 650; }
+.report-controls { max-width: 900px; }
+.manifest-form { max-width: 700px; margin: 1rem 0; }
+.word-table { max-width: 500px; max-height: 20rem; }
+#disagreements-table td:nth-child(2) { min-width: 20rem; max-width: 40rem; }
+#llm-preview { border-top: 2px solid var(--fg); margin-top: 2rem; padding-top: 1rem; }
+#csv-downloads { margin-bottom: 2rem; }
+#codebook-version { margin-top: 1rem; }

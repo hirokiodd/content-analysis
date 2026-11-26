@@ -98,9 +98,62 @@
         </aside>
       </div>
     </section>
-    <section id="panel-codesheet" role="tabpanel" aria-labelledby="tab-codesheet" hidden><h2>Codesheet</h2><p>Unit-by-code tables arrive in Milestone 3. Coding and project saving are available now.</p></section>
-    <section id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden><h2>Analysis</h2><p>Frequencies, matrices, co-occurrence, word tools, and reliability tables arrive in Milestone 3.</p></section>
-    <section id="panel-export" role="tabpanel" aria-labelledby="tab-export" hidden><h2>Export</h2><p>CSV and LLM JSONL exchange arrive in Milestone 3. Use “Save project .json” above to download the complete project now.</p></section>
+    <section id="panel-codesheet" role="tabpanel" aria-labelledby="tab-codesheet" hidden>
+      <h2>Codesheet</h2>
+      <div class="options report-controls">
+        <label>Coder <select id="sheet-coder"><option value="A">A · human</option><option value="llm">llm · machine</option></select></label>
+        <label>Units <select id="sheet-scope"><option value="all">All units</option><option value="filtered">Current Code tab filter</option></select></label>
+      </div>
+      <p class="muted">Nominal codes: 0 = absent, 1 = present. Ratings: assigned value, or blank. Built-ins are included.</p>
+      <p id="sheet-context" class="muted small"></p><div id="codesheet-table" class="table-scroll" tabindex="0" aria-label="Codesheet table"></div>
+    </section>
+    <section id="panel-analysis" role="tabpanel" aria-labelledby="tab-analysis" hidden>
+      <h2>Analysis</h2>
+      <div class="options report-controls">
+        <label>Units <select id="analysis-scope"><option value="all">All units</option><option value="filtered">Current Code tab filter</option></select></label>
+        <label>Matrix / co-occurrence coder <select id="analysis-coder"><option value="A">A · human</option><option value="llm">llm · machine</option></select></label>
+        <label>Matrix measure <select id="matrix-measure"><option value="units_coded">Counts</option><option value="rate_per_1000_words">Rate per 1,000 words</option></select></label>
+      </div>
+      <p id="analysis-context" class="muted small"></p>
+      <p class="muted">Share uses all selected units. Rates use all selected words; matrix rates use words within each group. Ratings count as presence. Built-ins appear in descriptive tables.</p>
+      <h3>Frequencies by code and coder</h3><div id="frequencies-table" class="table-scroll" tabindex="0" aria-label="Frequency table"></div>
+      <h3>Code × speaker</h3><div id="speaker-matrix" class="table-scroll" tabindex="0" aria-label="Speaker matrix"></div>
+      <h3>Code × source type</h3><div id="type-matrix" class="table-scroll" tabindex="0" aria-label="Source type matrix"></div>
+      <h3>Co-occurrence in the same unit</h3><p class="muted small">Distinct, unordered code pairs within one coder layer. Zero-count pairs are included.</p><div id="cooccurrence-table" class="table-scroll" tabindex="0" aria-label="Co-occurrence table"></div>
+      <h3>Word frequency</h3>
+      <form id="stopwords-form" class="manifest-form"><label>Stopwords, separated by spaces or newlines <textarea id="stopwords" rows="4"></textarea></label><button type="submit">Save stopwords</button></form>
+      <p class="muted small">Saved stopwords belong to this project and changes enter its history. Word tools ignore case and strip punctuation at token edges.</p>
+      <div id="words-table" class="table-scroll word-table" tabindex="0" aria-label="Word frequency table"></div>
+      <h3>Keyword in context</h3><form id="kwic-form" class="manifest-form"><label>Single word <input id="kwic-query" placeholder="seed"></label><button type="submit">Search</button></form>
+      <p class="muted small">Up to five words on each side, within the same unit.</p><div id="kwic-table" class="table-scroll" tabindex="0" aria-label="Keyword context table"></div>
+      <h3>Reliability: A and llm</h3>
+      <p class="muted">Presence/absence agreement on units reviewed by both A and llm. A recognized code (including a built-in) or an explicit empty-review marker establishes review. Built-ins are excluded from these results. Kappa is undefined with no overlap or when p_e = 1.</p>
+      <div id="reliability-table" class="table-scroll" tabindex="0" aria-label="Reliability table"></div>
+      <h3>Disagreements</h3><p class="muted small">Different non-built-in code sets on jointly reviewed units. Rating differences alone do not affect presence/absence agreement. Select a unit to inspect it in Code.</p>
+      <div id="disagreements-table" class="table-scroll" tabindex="0" aria-label="Disagreements table"></div>
+    </section>
+    <section id="panel-export" role="tabpanel" aria-labelledby="tab-export" hidden>
+      <h2>Export and LLM exchange</h2>
+      <div class="options report-controls">
+        <label>Report units <select id="export-scope"><option value="all">All units</option><option value="filtered">Current Code tab filter</option></select></label>
+        <label>Codesheet coder <select id="export-coder"><option value="A">A · human</option><option value="llm">llm · machine</option></select></label>
+      </div>
+      <p id="export-context" class="muted small"></p>
+      <h3>CSV tables</h3><p class="muted">UTF-8 with BOM for Excel, RFC 4180 quoting. Frequencies, matrices, and co-occurrence include both coders and both counts and rates. Codebook always includes all codes; CSV codesheet uses the chosen coder.</p><div id="csv-downloads" class="actions"></div>
+      <h3>Blind coding inputs</h3><p class="muted">Units contain text and source metadata only. No human or machine coding is included. The JSON codebook excludes built-ins.</p>
+      <div class="options report-controls"><label>units.jsonl selection <select id="units-export-scope"><option value="all">All units</option><option value="filtered">Current Code tab filter</option></select></label></div>
+      <div class="actions"><button id="export-units" type="button">Download units.jsonl</button><button id="export-codebook" type="button">Download codebook.json</button></div>
+      <p id="codebook-version" class="muted small"></p>
+      <h3>Import machine codings</h3>
+      <p class="muted">Choose or paste codings_llm.jsonl, then preview. Only valid llm records can be committed. Matching unit/code machine records are replaced; all A codings and unmentioned machine records are preserved. An empty-review marker records review coverage and does not clear old machine codes.</p>
+      <label>Machine coding file <input id="llm-file" type="file" accept=".jsonl,application/x-ndjson"></label>
+      <form id="llm-preview-form"><label>codings_llm.jsonl <textarea id="llm-text" rows="7" placeholder='{"unit_id":"u1","code_id":null,"coder":"llm","value":null,"evidence":"","meta":{"reviewed":true},"ts":"2026-11-26T00:00:00Z"}'></textarea></label><button type="submit">Preview import</button></form>
+      <section id="llm-preview" aria-labelledby="llm-preview-heading" hidden>
+        <h3 id="llm-preview-heading">Import preview</h3><p id="llm-summary" role="status"></p><div id="llm-warnings"></div>
+        <div id="llm-preview-table" class="table-scroll" tabindex="0" aria-label="Machine import validation results"></div>
+        <div class="actions"><button id="llm-commit" type="button">Commit valid machine records</button><button id="llm-cancel" type="button">Cancel preview</button></div>
+      </section>
+    </section>
   </main>
   <footer>Local workspace · No network requests · Save your project file regularly · Invented examples in samples/</footer>
 </body>

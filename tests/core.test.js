@@ -521,3 +521,291 @@ test('DOM-stub storage failures remain visible while workspace edits still work'
   assert.match(ui.id('autosave-status').textContent, /unavailable/);
   ui.id('save-project').click(); assert.equal(ui.downloads.length, 1);
 });
+
+// M3: invented exchange fixtures and independent CSV decoding for round-trip assertions.
+function exchangeFixture() {
+  const p = Q.newProject();
+  Q.addSource(p, { name: 'Invented, "shelf"', type: 'fieldnote', mode: 'speakers',
+    text: 'Mira: one two three four\nTheo: five six\nMira: seven eight nine ten' });
+  Q.addSource(p, { name: 'Invented write-up', type: 'writeup', text: 'eleven twelve' });
+  const nominal = Q.saveCode(p, { name: 'Access, "open"', definition: 'An invented\nexample' });
+  const rating = Q.saveCode(p, { name: 'Clarity', kind: 'rating', scale_max: 4 });
+  Q.setCoding(p, 'u1', nominal.id, null); Q.setCoding(p, 'u1', rating.id, 3);
+  Q.setCoding(p, 'u2', p.codes[0].id, null);
+  return { p, nominal, rating };
+}
+function llmLine(unit, code, changes = {}) {
+  return { unit_id: unit, code_id: code, coder: 'llm', value: null, evidence: '',
+    meta: { model: 'invented-model', codebook_version: 'old-version' }, ts: '2026-11-26T00:00:00.000Z', ...changes };
+}
+function jsonl(lines) { return lines.map(line => JSON.stringify(line)).join('\n') + '\n'; }
+function readCSV(text) {
+  assert.equal(text[0], '\uFEFF');
+  let rows = [], row = [], field = '', quoted = false;
+  for (let i = 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      if (quoted && text[i + 1] === '"') { field += '"'; i++; }
+      else quoted = !quoted;
+    } else if (!quoted && c === ',') { row.push(field); field = ''; }
+    else if (!quoted && c === '\r' && text[i+1] === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; }
+    else field += c;
+  }
+  assert.equal(quoted, false); assert.equal(field, ''); assert.equal(row.length, 0);
+  return rows;
+}
+
+test('CSV uses UTF-8 BOM, RFC 4180 escaping and CRLF; Unicode and multiline cells round-trip', () => {
+  const rows = [['plain', 'with,comma', 'say "hello"', 'one\r\ntwo', '', null, '日本語'], [0, 1, false, ['a', 'b']]];
+  const text = Q.csv(rows);
+  assert.ok(text.startsWith('\uFEFFplain,"with,comma","say ""hello""","one\r\ntwo",,,日本語\r\n'));
+  assert.deepEqual(readCSV(text), [['plain','with,comma','say "hello"','one\r\ntwo','','','日本語'], ['0','1','false','["a","b"]']]);
+  assert.deepEqual(rows[1][3], ['a','b']);
+});
+
+test('codesheet includes source metadata, built-ins, nominal zeros and rating blanks per coder', () => {
+  const { p, nominal, rating } = exchangeFixture();
+  const before = JSON.stringify(p);
+  const a = Q.codesheet(p, 'A');
+  assert.deepEqual(a[0], { unit_id:'u1', source:'Invented, "shelf"', source_type:'fieldnote', speaker:'Mira', word_count:4, values:[0,0,0,1,3] });
+  assert.deepEqual(a[1].values, [1,0,0,0,'']);
+  assert.equal(a[3].speaker, null);
+  assert.deepEqual(Q.codesheet(p, 'llm')[0].values, [0,0,0,0,'']);
+  const sheet = readCSV(Q.exportCSVs(p, 'A').codesheet);
+  assert.equal(sheet.length, 5); assert.equal(sheet[0].length, 10);
+  assert.equal(sheet[0][8], nominal.id + ': ' + nominal.name); assert.equal(sheet[0][9], rating.id + ': Clarity');
+  assert.equal(JSON.stringify(p), before); assert.throws(() => Q.codesheet(p, 'B'), /Invalid coder/);
+});
+
+test('exchange fixture has exact frequency, matrix rate and co-occurrence denominators', () => {
+  const { p, nominal, rating } = exchangeFixture();
+  const f = Q.frequencies(p).find(r => r.code_id === nominal.id && r.coder === 'A');
+  assert.equal(f.units_coded, 1); assert.equal(f.total_units, 4); assert.equal(f.total_words, 12);
+  near(f.share, .25); near(f.rate_per_1000_words, 1000 / 12);
+  const speaker = Q.matrix(p, 'speaker').find(r => r.code_id === nominal.id && r.coder === 'A' && r.group === 'Mira');
+  assert.equal(speaker.total_words, 8); near(speaker.rate_per_1000_words, 125);
+  const source = Q.matrix(p, 'source_type').find(r => r.code_id === nominal.id && r.coder === 'A' && r.group === 'fieldnote');
+  assert.equal(source.total_words, 10); near(source.rate_per_1000_words, 100);
+  const pairs = Q.cooccurrence(p).filter(r => r.code_a === nominal.id && r.code_b === rating.id);
+  assert.deepEqual(pairs.map(r => [r.coder,r.units_coded]), [['A',1],['llm',0]]);
+  near(pairs[0].rate_per_1000_words, 1000/12);
+});
+
+test('SHA-256 fallback matches published vectors and independent UTF-8 and multi-block hashes', () => {
+  assert.equal(Q.sha256(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  assert.equal(Q.sha256('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  const { createHash } = require('node:crypto');
+  ['a'.repeat(1000), '日本語 café 🌱', '\ud800', 'x'.repeat(56), 'x'.repeat(64)].forEach(s => {
+    assert.equal(Q.sha256(s), createHash('sha256').update(s).digest('hex'));
+  });
+});
+
+test('units JSONL exports only the blind six-field contract and honors filters', () => {
+  const { p } = exchangeFixture();
+  p.codings[0].evidence = 'HUMAN-CODE-ONLY';
+  const before = JSON.stringify(p), text = Q.exportUnitsJSONL(p);
+  const rows = text.trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 4); assert.ok(text.endsWith('\n')); assert.ok(!text.includes('HUMAN-CODE-ONLY'));
+  assert.deepEqual(Object.keys(rows[0]), ['unit_id','source_id','source_type','speaker','text','word_count']);
+  assert.deepEqual(rows[0], { unit_id:'u1',source_id:'s1',source_type:'fieldnote',speaker:'Mira',text:'one two three four',word_count:4 });
+  assert.equal(Q.exportUnitsJSONL(p, { speaker:'Mira' }).trim().split('\n').length, 2);
+  assert.equal(Q.exportUnitsJSONL(p, { source_id:'absent' }), '');
+  assert.equal(JSON.stringify(p), before);
+});
+
+test('codebook JSON excludes built-ins and hashes sorted-key compact UTF-8 canonical codes only', () => {
+  const { p } = exchangeFixture();
+  const stamp = '2026-11-26T00:00:00.000Z', before = JSON.stringify(p);
+  const book = Q.exportCodebook(p, stamp);
+  assert.deepEqual(Object.keys(book), ['codebook_version','exported_at','codes']);
+  assert.equal(book.exported_at, stamp); assert.equal(book.codes.length, 2);
+  assert.deepEqual(Object.keys(book.codes[0]), ['id','name','parent_id','kind','scale_max','definition','include','exclude','example']);
+  assert.equal(Q.canonicalJSON({ z:1,a:{ y:2,b:3 } }), '{"a":{"b":3,"y":2},"z":1}');
+  const independentlySorted = book.codes.map(c => Object.fromEntries(Object.entries(c).sort(([a],[b]) => a < b ? -1 : 1)));
+  const expected = require('node:crypto').createHash('sha256').update(JSON.stringify(independentlySorted)).digest('hex').slice(0,12);
+  assert.equal(book.codebook_version, expected);
+  assert.equal(Q.exportCodebook(p, '2027-01-01T00:00:00Z').codebook_version, expected);
+  Q.setCoding(p, 'u3', p.codes[0].id, null);
+  assert.equal(Q.exportCodebook(p).codebook_version, expected);
+  p.codes.at(-1).definition = 'Changed definition';
+  assert.notEqual(Q.exportCodebook(p).codebook_version, expected);
+  assert.notEqual(JSON.stringify(p), before);
+});
+
+test('LLM preview validates every line, counts adds/replacements and reasons without mutation', () => {
+  const { p, nominal, rating } = exchangeFixture();
+  const current = Q.exportCodebook(p).codebook_version;
+  const lines = [llmLine('u1',nominal.id,{ meta:{ model:'demo',codebook_version:current } }),
+    llmLine('u2',null,{ meta:{ reviewed:true } }),
+    llmLine('absent',nominal.id), llmLine('u1','missing'), llmLine('u1',nominal.id,{ coder:'A' }),
+    llmLine('u1',rating.id,{ value:5 }), llmLine('u1',rating.id,{ value:2.5 }),
+    llmLine('u1',rating.id,{ value:2 }), llmLine('u1',nominal.id), llmLine('u1',null),
+    llmLine('u3',nominal.id,{ value:1 }), llmLine('u3',nominal.id,{ evidence:42 }),
+    llmLine('u3',nominal.id,{ ts:'invalid' }), llmLine('u3',nominal.id,{ meta:[] })];
+  const before = JSON.stringify(p), preview = Q.previewLLMImport(p, '\uFEFF'+jsonl(lines)+'{bad}\n[]\n\n');
+  assert.equal(preview.added, 3); assert.equal(preview.replaced, 0); assert.equal(preview.skipped.length, 13);
+  assert.deepEqual(preview.skipped.map(r => r.line), [3,4,5,6,7,9,10,11,12,13,14,15,16]);
+  ['Unknown unit_id','Unknown code_id','coder must be llm','Rating value','Duplicate','Empty review','Nominal value','evidence','timestamp','meta','Invalid JSON','Expected an object'].forEach(reason => {
+    assert.ok(preview.skipped.some(s => s.reason.includes(reason)), reason);
+  });
+  assert.ok(preview.warnings.some(w => w.includes('Codebook version mismatch')));
+  assert.equal(JSON.stringify(p), before);
+  Q.applyLLMImport(p, preview);
+  assert.ok(Q.validateProject(p).valid);
+  const next = Q.previewLLMImport(p, jsonl([llmLine('u1',nominal.id,{ evidence:'one' })]));
+  assert.equal(next.replaced, 1); assert.equal(next.added, 0);
+});
+
+test('LLM import preserves A and unrelated machine records, logs provenance, and rejects stale previews', () => {
+  const { p, nominal, rating } = exchangeFixture();
+  const human = JSON.stringify(p.codings), version = Q.exportCodebook(p).codebook_version;
+  const first = Q.previewLLMImport(p, jsonl([llmLine('u1',nominal.id,{ evidence:'one',meta:{ model:'demo-a',codebook_version:version } }),llmLine('u2',null,{ meta:{ reviewed:true } })]));
+  Q.applyLLMImport(p, first);
+  assert.equal(JSON.stringify(p.codings.filter(c => c.coder === 'A')), human);
+  const stale = Q.previewLLMImport(p, jsonl([llmLine('u1',rating.id,{ value:2 })]));
+  Q.setCoding(p, 'u4', p.codes[0].id, null);
+  const before = JSON.stringify(p);
+  assert.throws(() => Q.applyLLMImport(p, stale), /Project changed/); assert.equal(JSON.stringify(p), before);
+  const second = Q.previewLLMImport(p, jsonl([llmLine('u1',nominal.id,{ evidence:'two',meta:{ model:'demo-b',codebook_version:version } }),llmLine('u1',null,{ meta:{ reviewed:true } })]));
+  assert.equal(second.replaced, 1); assert.equal(second.added, 1);
+  assert.ok(second.warnings.some(w => w.includes('does not remove')));
+  // The commit revalidates original text and ignores tampered preview entries.
+  second.entries[0].coding.coder = 'A';
+  Q.applyLLMImport(p, second);
+  assert.equal(p.codings.find(c => c.coder === 'llm' && c.code_id === nominal.id).evidence, 'two');
+  assert.ok(p.codings.some(c => c.unit_id === 'u2' && c.coder === 'llm' && c.code_id === null));
+  assert.equal(JSON.stringify(p.codings.filter(c => c.coder === 'A' && c.unit_id !== 'u4')), human);
+  const log = p.log.at(-1);
+  assert.equal(log.action, 'llm.import'); assert.equal(log.detail.added, 1); assert.equal(log.detail.replaced, 1);
+  assert.deepEqual(log.detail.models, ['demo-b']); assert.deepEqual(log.detail.codebook_versions, [version]);
+});
+
+test('stopwords are normalized, project-persistent and logged only when changed', () => {
+  const { p } = exchangeFixture(); const count = p.log.length;
+  Q.setStopwords(p, ['One','two,','one','']);
+  assert.deepEqual(p.settings.stopwords, ['one','two']); assert.equal(p.log.length, count+1);
+  assert.equal(p.log.at(-1).action, 'settings.stopwords.edit');
+  assert.ok(!Q.wordFrequency(p,{ stopwords:p.settings.stopwords }).some(r => ['one','two'].includes(r.word)));
+  Q.setStopwords(p, ['one','two']); assert.equal(p.log.length, count+1);
+  assert.deepEqual(Q.parseProject(Q.serializeProject(p)).settings, p.settings);
+  Q.setStopwords(p, []); assert.ok(Q.wordFrequency(p,{ stopwords:p.settings.stopwords }).some(r => r.word === 'one'));
+  for (const settings of [null, [], { stopwords:'bad' }, { stopwords:[2] }]) {
+    const bad = { ...p, settings }; assert.equal(Q.validateProject(bad).valid, false);
+  }
+});
+
+test('demo end to end: import, human code, blind exchange, machine preview/commit, reliability and every CSV', () => {
+  const p = Q.newProject();
+  for (const [file,type,mode] of [['fieldnote.txt','fieldnote','paragraphs'],['writeup.md','writeup','speakers'],['focus-group.vtt','focus_group','vtt']]) {
+    Q.addSource(p, { name:file,type,mode,text:sample(file) });
+  }
+  assert.equal(p.units.length, 23);
+  const c = Q.saveCode(p, { name:'Invented participation' });
+  Q.setCoding(p,'u1',c.id,null); Q.setCoding(p,'u2',c.id,null);
+  Q.setCoding(p,'u3',p.codes[0].id,null); Q.setCoding(p,'u4',p.codes[0].id,null);
+  const book = Q.exportCodebook(p);
+  const input = Q.exportUnitsJSONL(p).trim().split('\n').map(JSON.parse);
+  assert.equal(input.length,23);
+  const lines = ['u1','u2','u3','u4'].map((u,i) => llmLine(u,i===0||i===2?c.id:null,{ evidence:i===0||i===2?p.units[i].text.split(/\s/)[0]:'',meta:{ model:'simulated',codebook_version:book.codebook_version,...(i===1||i===3?{reviewed:true}:{}) } }));
+  Q.applyLLMImport(p,Q.previewLLMImport(p,jsonl(lines)));
+  const rel = Q.reliability(p)[0];
+  assert.equal(rel.n,4); assert.deepEqual(rel.table,{ both:1,a_only:1,llm_only:1,neither:1 });
+  near(rel.p_o,.5); near(rel.p_e,.5); near(rel.kappa,0);
+  assert.deepEqual(Q.disagreements(p).map(r=>r.unit_id),['u2','u3']);
+  const all = Q.exportCSVs(p, 'llm');
+  assert.deepEqual(Object.keys(all),['codebook','codesheet','frequencies','matrix','cooccurrence','reliability','disagreements']);
+  for (const [name,text] of Object.entries(all)) {
+    const rows = readCSV(text); assert.ok(rows.length >= 2,name); assert.ok(rows.every(r=>r.length===rows[0].length), name);
+  }
+  assert.equal(readCSV(all.codesheet).length,24);
+  assert.equal(readCSV(all.frequencies).length,9);
+  assert.equal(readCSV(all.reliability)[1][9],'0');
+  assert.equal(readCSV(all.disagreements).length,3);
+  assert.deepEqual(Q.parseProject(Q.serializeProject(p)),p);
+});
+
+test('CSV reliability spells undefined for no overlap and p_e = 1', () => {
+  const { p,nominal } = exchangeFixture();
+  let rows = readCSV(Q.exportCSVs(p).reliability);
+  assert.deepEqual(rows[1].slice(7,10),['undefined','undefined','undefined']);
+  Q.applyLLMImport(p,Q.previewLLMImport(p,jsonl([llmLine('u1',nominal.id)])));
+  rows = readCSV(Q.exportCSVs(p).reliability);
+  assert.deepEqual(rows[1].slice(7,10),['1','1','undefined']);
+});
+
+test('DOM-stub reports show coder/filter tables, matrices, saved stopwords and five-word KWIC', () => {
+  const { p,nominal } = exchangeFixture();
+  const ui = workspace({ storage:{ 'qca.project.v1':Q.serializeProject(p) } });
+  ui.id('tab-codesheet').click();
+  assert.match(ui.id('codesheet-table').textContent,/Access/); assert.match(ui.id('sheet-context').textContent,/4 \/ 4 units/);
+  ui.change('sheet-coder','llm'); assert.match(ui.id('sheet-context').textContent,/machine/);
+  ui.id('tab-code').click(); ui.change('filter-code',nominal.id);
+  ui.id('tab-codesheet').click(); ui.change('sheet-scope','filtered');
+  assert.match(ui.id('sheet-context').textContent,/1 \/ 4 units/);
+  ui.id('tab-analysis').click(); assert.match(ui.id('analysis-context').textContent,/1 \/ 4 units/);
+  ui.change('analysis-scope','all'); ui.change('analysis-coder','A'); ui.change('matrix-measure','rate_per_1000_words');
+  assert.match(ui.id('speaker-matrix').textContent,/125/); assert.match(ui.id('type-matrix').textContent,/100/);
+  assert.match(ui.id('reliability-table').textContent,/undefined/);
+  ui.input('stopwords','one two three'); ui.submit('stopwords-form');
+  assert.deepEqual(ui.saved().settings.stopwords,['one','two','three']);
+  assert.equal(ui.saved().log.at(-1).action,'settings.stopwords.edit');
+  ui.input('kwic-query','four'); ui.submit('kwic-form');
+  assert.match(ui.id('kwic-table').textContent,/one two three/);
+});
+
+test('DOM-stub LLM import requires preview, skips invalid/A lines, warns, commits and jumps from disagreement', () => {
+  const { p,nominal } = exchangeFixture();
+  const ui = workspace({ storage:{ 'qca.project.v1':Q.serializeProject(p) } });
+  ui.id('tab-export').click();
+  const before = JSON.stringify(ui.saved().codings);
+  ui.input('llm-text',jsonl([llmLine('u1',null,{ meta:{reviewed:true,model:'demo',codebook_version:'old'} }), llmLine('u2',nominal.id),llmLine('u3',nominal.id,{ coder:'A' })]));
+  ui.submit('llm-preview-form');
+  assert.match(ui.id('llm-summary').textContent,/2 added · 0 replaced · 1 skipped/);
+  assert.match(ui.id('llm-warnings').textContent,/mismatch/); assert.match(ui.id('llm-preview-table').textContent,/coder must be llm/);
+  assert.equal(JSON.stringify(ui.saved().codings),before);
+  ui.id('llm-commit').click();
+  assert.equal(ui.saved().codings.filter(c=>c.coder==='llm').length,2); assert.equal(ui.saved().codings.filter(c=>c.coder==='A').length,3);
+  assert.equal(ui.saved().log.at(-1).action,'llm.import'); assert.equal(ui.id('llm-preview').hidden,true);
+  ui.id('tab-analysis').click(); assert.match(ui.id('disagreements-table').textContent,/one two three four/);
+  ui.findButton('disagreements-table','u1').click(); assert.equal(ui.id('panel-code').hidden,false);
+  ui.id('tab-export').click(); ui.submit('llm-preview-form'); ui.input('llm-text','');
+  assert.equal(ui.id('llm-preview').hidden,true); assert.equal(ui.id('llm-commit').disabled,true);
+  for (const name of ['codebook','codesheet','frequencies','matrix','cooccurrence','reliability','disagreements']) ui.findButton('csv-downloads','Download '+name+'.csv').click();
+  ui.id('export-units').click(); ui.id('export-codebook').click();
+  assert.deepEqual(ui.downloads.map(d=>d.download),['codebook.csv','codesheet.csv','frequencies.csv','matrix.csv','cooccurrence.csv','reliability.csv','disagreements.csv','units.jsonl','codebook.json']);
+});
+
+test('DOM-stub download payloads are BOM CSV, filtered blind JSONL and canonical codebook JSON', async () => {
+  const { p,nominal } = exchangeFixture();
+  const ui = workspace({ storage:{ 'qca.project.v1':Q.serializeProject(p) } });
+  ui.id('tab-code').click(); ui.change('filter-code',nominal.id); ui.id('tab-export').click();
+  ui.change('export-scope','filtered'); ui.change('export-coder','A');
+  ui.findButton('csv-downloads','Download codesheet.csv').click();
+  const first = ui.downloads.at(-1);
+  assert.equal(first.blob.type,'text/csv;charset=utf-8');
+  assert.deepEqual([...new Uint8Array(await first.blob.arrayBuffer()).slice(0,3)],[0xef,0xbb,0xbf]);
+  // Blob.text strips the UTF-8 BOM; restore it for our strict CSV decoder.
+  const sheet = readCSV('\uFEFF'+await first.blob.text());
+  assert.equal(sheet.length,2); assert.equal(sheet[1][0],'u1'); assert.equal(sheet[1].at(-2),'1');
+  ui.change('units-export-scope','filtered'); ui.id('export-units').click();
+  let units = (await ui.downloads.at(-1).blob.text()).trim().split('\n').map(JSON.parse);
+  assert.equal(units.length,1); assert.equal(units[0].unit_id,'u1'); assert.equal(Object.keys(units[0]).length,6);
+  ui.change('units-export-scope','all'); ui.id('export-units').click();
+  units = (await ui.downloads.at(-1).blob.text()).trim().split('\n').map(JSON.parse); assert.equal(units.length,4);
+  ui.id('export-codebook').click(); const book = JSON.parse(await ui.downloads.at(-1).blob.text());
+  assert.equal(book.codebook_version,Q.exportCodebook(p).codebook_version); assert.equal(book.codes.length,2);
+});
+
+test('DOM-stub file import preview, cancellation and stale preview protect the workspace', () => {
+  const { p,nominal } = exchangeFixture();
+  const ui = workspace({ storage:{ 'qca.project.v1':Q.serializeProject(p) } });
+  ui.id('tab-export').click();
+  ui.id('llm-file').files = [{ name:'codings_llm.jsonl',text:jsonl([llmLine('u1',nominal.id)]) }];
+  ui.id('llm-file').emit('change'); assert.equal(ui.id('llm-preview').hidden,true);
+  ui.submit('llm-preview-form'); ui.id('llm-cancel').click(); assert.equal(ui.saved().codings.length,3);
+  ui.submit('llm-preview-form'); ui.id('tab-code').click(); ui.findButton('code-tree','Apply').click();
+  const before = JSON.stringify(ui.saved());
+  ui.id('tab-export').click(); ui.id('llm-commit').click();
+  assert.match(ui.id('error').textContent,/Project changed/); assert.equal(JSON.stringify(ui.saved()),before);
+  ui.submit('llm-preview-form'); ui.id('llm-commit').click(); assert.equal(ui.saved().codings.filter(c=>c.coder==='llm').length,1);
+});
