@@ -1,6 +1,6 @@
 # Content analysis
 
-A small local qualitative content analysis tool for COMM 552. Milestone 3 provides source management, a two-level codebook, human and machine coding layers, memos, project files, local autosave, analysis tables, CSV downloads, and blind LLM JSONL exchange. The interface is English, monochrome, and supports system, light, and dark themes.
+A small local qualitative content analysis tool. Milestone 3 provides source management, a two-level codebook, human and machine coding layers, memos, project files, local autosave, analysis tables, CSV downloads, and blind LLM JSONL exchange. The interface is English, monochrome, and supports system, light, and dark themes.
 
 ## Open locally
 
