@@ -246,7 +246,3 @@ A unit is eligible only when **A and llm have each coded or explicitly reviewed 
 The same marker is supported for A to represent an empty human review symmetrically. Markers establish eligibility only; they are never counted as code presence. Missing review coverage is not interpreted as code absence. Stale/unrecognized code IDs do not establish coverage. Disagreements use this same eligible set and compare presence/absence, not rating values.
 
 For each code, the table fields are `both`, `a_only`, `llm_only`, and `neither`. Agreement is `(both + neither) / n`; expected agreement is the sum of the two products of marginal proportions. Cohen's kappa is `(p_o - p_e) / (1 - p_e)`. When `p_e === 1`, kappa is `null`, status is `undefined`, and reason is `p_e_equals_1`. With no eligible units, all three statistics are `null`, status is `undefined`, and reason is `no_overlap`.
-
-## Hosting later
-
-Future hosting under `hirokiodd.com`, for example `qca.hirokiodd.com`, is not configured in this milestone. The project brief notes that GitHub Pages from a private repository needs a paid plan and identifies Cloudflare Pages as an alternative because the domain is on Cloudflare. Recheck provider requirements when implementing hosting. No remote repository, deployment, or publishing is part of this milestone.
