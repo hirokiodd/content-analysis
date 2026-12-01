@@ -809,3 +809,140 @@ test('DOM-stub file import preview, cancellation and stale preview protect the w
   assert.match(ui.id('error').textContent,/Project changed/); assert.equal(JSON.stringify(ui.saved()),before);
   ui.submit('llm-preview-form'); ui.id('llm-commit').click(); assert.equal(ui.saved().codings.filter(c=>c.coder==='llm').length,1);
 });
+
+test('codebook import round-trip remaps fresh IDs and parents without mutating either input', () => {
+  const a = Q.newProject(), b = Q.newProject();
+  const parent = Q.saveCode(a, { name: 'Context', definition: 'Invented setting' });
+  Q.saveCode(a, { name: 'Access', parent_id: parent.id, definition: 'Invented access', include: 'Entry', exclude: 'Exit', example: 'The gate opens', origin: 'emergent', kind: 'rating', scale_max: 4 });
+  const book = Q.exportCodebook(a); book.codes.reverse();
+  const before = JSON.stringify(b), sourceBefore = JSON.stringify(book);
+  const plan = Q.planCodebookImport(b, book);
+  const imported = Q.applyCodebookImport(b, plan, '2026-11-30T00:00:00Z');
+  assert.equal(JSON.stringify(b), before); assert.equal(JSON.stringify(book), sourceBefore);
+  function shape(p) {
+    return p.codes.filter(c => !c.builtin).map(c => ({ name: c.name, parent: p.codes.find(v => v.id === c.parent_id)?.name || null,
+      definition: c.definition, include: c.include, exclude: c.exclude, example: c.example, kind: c.kind, scale_max: c.scale_max })).sort((x,y) => x.name.localeCompare(y.name));
+  }
+  assert.deepEqual(shape(imported), shape(a));
+  assert.ok(imported.codes.filter(c => !c.builtin).every(c => !book.codes.some(v => v.id === c.id) && c.origin === 'a_priori'));
+  assert.deepEqual(plan.counts, { added: 2, updated: 0, unchanged: 0, skipped: 0 });
+  assert.ok(Q.validateProject(imported).valid);
+  assert.equal(imported.log.length, b.log.length + 1);
+  assert.equal(imported.log.at(-1).action, 'codebook.import');
+  assert.equal(imported.log.at(-1).ts, '2026-11-30T00:00:00Z');
+  assert.equal(imported.log.at(-1).detail.codebook_version, book.codebook_version);
+  assert.equal(imported.log.at(-1).detail.added, 2);
+});
+
+test('codebook merge matches normalized names within matched parents and preserves origin and codings', () => {
+  const { p, code } = editableFixture();
+  Q.setCoding(p, 'u1', code.id);
+  const parent = Q.saveCode(p, { name: 'Setting' });
+  const child = Q.saveCode(p, { name: code.name, parent_id: parent.id, definition: 'Separate meaning' });
+  const before = JSON.stringify(p), codings = JSON.stringify(p.codings);
+  const book = { codebook_version: 'invented-version', codes: [
+    { id: 'remote', name: '  ' + code.name.toUpperCase() + '  ', definition: 'Revised', origin: 'a_priori' },
+    { id: 'remote-parent', name: 'SETTING' },
+    { id: 'remote-child', name: code.name, parent_id: 'remote-parent', definition: 'Child revised' },
+    { id: 'new', name: 'Emergent idea', origin: 'emergent' }
+  ] };
+  const plan = Q.planCodebookImport(p, book);
+  const result = Q.applyCodebookImport(p, plan);
+  assert.equal(JSON.stringify(p), before); assert.equal(JSON.stringify(result.codings), codings);
+  assert.equal(result.codes.find(c => c.id === code.id).definition, 'Revised');
+  assert.equal(result.codes.find(c => c.id === code.id).origin, code.origin);
+  assert.equal(result.codes.find(c => c.id === code.id).name, code.name);
+  assert.equal(result.codes.find(c => c.id === child.id).definition, 'Child revised');
+  assert.equal(result.codes.find(c => c.name === 'Emergent idea').origin, 'emergent');
+  assert.deepEqual(plan.entries.find(e => e.code?.id === code.id).fields, ['definition']);
+  assert.equal(plan.counts.added, 1); assert.equal(plan.counts.updated, 2); assert.equal(plan.counts.unchanged, 1);
+});
+
+test('codebook import skips builtin names and their descendants and protects coded kinds and scales', () => {
+  const { p, code, rating } = editableFixture();
+  Q.setCoding(p, 'u1', code.id); Q.setCoding(p, 'u2', rating.id, 2);
+  const builtin = JSON.stringify(p.codes.filter(c => c.builtin)), codings = JSON.stringify(p.codings);
+  const plan = Q.planCodebookImport(p, { codes: [
+    { id: 'builtin', name: ' GOOD QUOTE ', definition: 'Must not change' },
+    { name: 'Skipped child', parent_id: 'builtin' },
+    { id: 'coded-parent', name: code.name, definition: 'Still updated', kind: 'rating', scale_max: 7 },
+    { name: rating.name, parent_id: 'coded-parent', kind: 'rating', scale_max: 9 }
+  ] });
+  const result = Q.applyCodebookImport(p, plan);
+  assert.equal(JSON.stringify(result.codes.filter(c => c.builtin)), builtin);
+  assert.equal(JSON.stringify(result.codings), codings);
+  assert.equal(result.codes.find(c => c.id === code.id).kind, code.kind);
+  assert.equal(result.codes.find(c => c.id === code.id).definition, 'Still updated');
+  assert.equal(result.codes.find(c => c.id === rating.id).scale_max, rating.scale_max);
+  assert.equal(plan.warnings.length, 2); assert.equal(plan.counts.skipped, 2);
+  assert.equal(plan.counts.updated, 1); assert.equal(plan.counts.unchanged, 1);
+});
+
+test('codebook imports reject invalid structures atomically and ambiguous existing siblings', () => {
+  const p = Q.newProject(), before = JSON.stringify(p);
+  const invalid = [null, [], {}, { codes: {} }, { codes: [null] }, { codes: [{ name: ' ' }] },
+    { codes: [{ name: 'A', kind: 'other' }] }, { codes: [{ name: 'A', kind: 'rating', scale_max: 1 }] },
+    { codes: [{ name: 'A', kind: 'rating', scale_max: 2.5 }] }, { codes: [{ name: 'A', kind: 'rating' }] }, { codes: [{ name: 'A', definition: {} }] },
+    { codes: [{ name: 'A', origin: 'unknown' }] }, { codes: [{ name: 'A', parent_id: 'missing' }] },
+    { codes: [{ id: 'x', name: 'A' }, { id: 'x', name: 'B' }] },
+    { codes: [{ name: 'A' }, { name: ' a ' }] },
+    { codes: [{ id: 'x', name: 'A', parent_id: 'x' }] },
+    { codes: [{ id: 'x', name: 'A', parent_id: 'y' }, { id: 'y', name: 'B', parent_id: 'x' }] },
+    { codes: [{ id: 'x', name: 'A' }, { id: 'y', name: 'B', parent_id: 'x' }, { name: 'C', parent_id: 'y' }] },
+    { codes: [{ name: 'Valid first' }, { name: 'Invalid later', include: false }] }, p];
+  invalid.forEach((book, index) => assert.throws(() => Q.planCodebookImport(p, book), undefined, `case ${index}`));
+  assert.equal(JSON.stringify(p), before);
+  Q.saveCode(p, { name: 'Duplicate' }); Q.saveCode(p, { name: 'duplicate' });
+  assert.throws(() => Q.planCodebookImport(p, { codes: [{ name: 'Duplicate' }] }), /Ambiguous/);
+});
+
+test('codebook apply revalidates source, ignores edited preview entries and rejects stale plans', () => {
+  const p = Q.newProject(), book = { codes: [{ name: 'Idea' }] };
+  let plan = Q.planCodebookImport(p, book);
+  plan.entries[0].code.name = 'Tampered'; plan.counts.added = 99;
+  const result = Q.applyCodebookImport(p, plan);
+  assert.ok(result.codes.some(c => c.name === 'Idea')); assert.equal(result.log.at(-1).detail.added, 1);
+  plan.source.codes[0].kind = 'bad'; assert.throws(() => Q.applyCodebookImport(p, plan), /kind/);
+  plan = Q.planCodebookImport(p, book); Q.saveCode(p, { name: 'Changed' });
+  assert.throws(() => Q.applyCodebookImport(p, plan), /Project changed/);
+  const fixture = editableFixture(); plan = Q.planCodebookImport(fixture.p, book);
+  Q.setCoding(fixture.p, 'u1', fixture.code.id);
+  assert.throws(() => Q.applyCodebookImport(fixture.p, plan), /Project changed/);
+});
+
+test('DOM-stub codebook picker previews, cancels, applies, autosaves and rejects stale or invalid files', () => {
+  const ui = workspace();
+  ui.id('tab-export').click();
+  function choose(text, name = 'codebook.json') { ui.id('codebook-file').files = [{ name, text }]; ui.id('codebook-file').emit('change'); }
+  const original = JSON.stringify(ui.saved()), text = JSON.stringify({ codes: [{ name: '<Invented idea>', definition: 'Example' }] });
+  choose(text); assert.equal(ui.id('codebook-preview').hidden, false);
+  assert.match(ui.id('codebook-summary').textContent, /1 added/);
+  assert.match(ui.id('codebook-preview-table').textContent, /<Invented idea>/);
+  assert.equal(JSON.stringify(ui.saved()), original);
+  ui.id('codebook-cancel').click(); assert.equal(ui.id('codebook-preview').hidden, true);
+  assert.equal(JSON.stringify(ui.saved()), original);
+  choose('{'); assert.match(ui.id('error').textContent, /Codebook not imported/);
+  choose(text, 'codebook.csv'); assert.match(ui.id('error').textContent, /Choose a codebook.json/);
+  choose(text); ui.id('codebook-apply').click();
+  assert.equal(ui.id('codebook-preview').hidden, true);
+  assert.ok(ui.saved().codes.some(c => c.name === '<Invented idea>'));
+  assert.equal(ui.saved().log.at(-1).action, 'codebook.import');
+  choose(text); assert.match(ui.id('codebook-summary').textContent, /1 unchanged/);
+  ui.id('new-code').click(); ui.input('code-name', 'Another idea'); ui.submit('code-editor');
+  const before = JSON.stringify(ui.saved()); ui.id('codebook-apply').click();
+  assert.match(ui.id('error').textContent, /Project changed/); assert.equal(JSON.stringify(ui.saved()), before);
+});
+
+test('uncoded matched codes can change kind and scale, and applying twice is unchanged', () => {
+  const p = Q.newProject(), c = Q.saveCode(p, { name: 'Strength', origin: 'emergent' });
+  const book = { codes: [{ name: 'strength', kind: 'rating', scale_max: 3, include: 'Invented criterion' }] };
+  const plan = Q.planCodebookImport(p, book), result = Q.applyCodebookImport(p, plan);
+  assert.deepEqual(plan.entries[0].fields, ['include', 'kind', 'scale_max']);
+  assert.equal(result.codes.find(v => v.id === c.id).kind, 'rating');
+  assert.equal(result.codes.find(v => v.id === c.id).scale_max, 3);
+  assert.equal(result.codes.find(v => v.id === c.id).origin, 'emergent');
+  const repeated = Q.planCodebookImport(result, book);
+  assert.deepEqual(repeated.counts, { added: 0, updated: 0, unchanged: 1, skipped: 0 });
+  assert.equal(Q.applyCodebookImport(result, repeated).log.at(-1).detail.unchanged, 1);
+  assert.ok(Q.validateProject(result).valid);
+});

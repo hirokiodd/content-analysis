@@ -604,6 +604,87 @@
     return { codebook_version: sha256(canonicalJSON(codes)).slice(0,12),
       exported_at: timestamp || new Date().toISOString(), codes: codes };
   }
+  function codebookImportSignature(project) {
+    return canonicalJSON({ codes: project.codes, codings: project.codings });
+  }
+  function planCodebookImport(project, json) {
+    if (!record(json) || !Array.isArray(json.codes)) throw new Error('Codebook must be an object with a codes array');
+    if (['sources', 'units', 'codings', 'memos', 'log'].some(function (key) { return Object.prototype.hasOwnProperty.call(json, key); })) throw new Error('Choose an exported codebook.json, not a project file');
+    if (json.codebook_version !== undefined && typeof json.codebook_version !== 'string') throw new Error('codebook_version must be text');
+    var descriptions = ['definition', 'include', 'exclude', 'example'];
+    var byId = new Map(), siblings = new Set();
+    var codes = json.codes.map(function (input, index) {
+      var label = 'Code ' + (index + 1);
+      if (!record(input) || typeof input.name !== 'string' || !input.name.trim()) throw new Error(label + ': non-empty name is required');
+      var c = Object.assign({ parent_id: null, kind: 'nominal', scale_max: 5, origin: 'a_priori', definition: '', include: '', exclude: '', example: '' }, copy(input));
+      c.name = c.name.trim();
+      if (c.id !== undefined && (typeof c.id !== 'string' || !c.id.trim() || byId.has(c.id))) throw new Error(label + ': id must be non-empty and unique');
+      if (c.parent_id !== null && (typeof c.parent_id !== 'string' || !c.parent_id.trim())) throw new Error(label + ': invalid parent_id');
+      if (['nominal', 'rating'].indexOf(c.kind) < 0) throw new Error(label + ': kind must be nominal or rating');
+      if (c.kind === 'rating' && input.scale_max === undefined) throw new Error(label + ': rating scale_max is required');
+      if (!Number.isInteger(c.scale_max) || c.scale_max < (c.kind === 'rating' ? 2 : 1)) throw new Error(label + ': scale_max must be an integer of at least ' + (c.kind === 'rating' ? 2 : 1));
+      if (['a_priori', 'emergent'].indexOf(c.origin) < 0) throw new Error(label + ': invalid origin');
+      descriptions.forEach(function (key) { if (typeof c[key] !== 'string') throw new Error(label + ': ' + key + ' must be text'); });
+      var sibling = JSON.stringify([c.parent_id, c.name.toLowerCase()]);
+      if (siblings.has(sibling)) throw new Error(label + ': duplicate name within the same parent');
+      siblings.add(sibling);
+      if (c.id !== undefined) byId.set(c.id, c);
+      return c;
+    });
+    codes.forEach(function (c) {
+      if (c.parent_id === null) return;
+      var parent = byId.get(c.parent_id);
+      if (!parent) throw new Error('Unknown parent_id for ' + c.name);
+      if (parent === c || parent.parent_id !== null) throw new Error('Codebook supports two levels only: ' + c.name);
+    });
+    var working = copy(project.codes), remapped = new Map(), entries = [], warnings = [];
+    var builtinNames = new Set(project.codes.filter(function (c) { return c.builtin; }).map(function (c) { return c.name.trim().toLowerCase(); }));
+    // Parents first, even when the source file lists children before parents.
+    codes.filter(function (c) { return c.parent_id === null; }).concat(codes.filter(function (c) { return c.parent_id !== null; })).forEach(function (c) {
+      var parentId = c.parent_id === null ? null : remapped.get(c.parent_id);
+      var reason = builtinNames.has(c.name.toLowerCase()) ? 'Built-in name is protected' : parentId === undefined ? 'Parent code was skipped' : '';
+      if (reason) { entries.push({ action: 'skipped', name: c.name, parent_id: parentId || null, fields: [], reason: reason }); return; }
+      var matches = working.filter(function (existing) { return existing.parent_id === parentId && existing.name.trim().toLowerCase() === c.name.toLowerCase(); });
+      if (matches.length > 1) throw new Error('Ambiguous existing code name within the same parent: ' + c.name);
+      var old = matches[0], next, fields;
+      if (old) {
+        next = copy(old);
+        descriptions.concat(['kind', 'scale_max']).forEach(function (key) { next[key] = c[key]; });
+        if (project.codings.some(function (coding) { return coding.code_id === old.id; }) && (next.kind !== old.kind || next.scale_max !== old.scale_max)) {
+          next.kind = old.kind; next.scale_max = old.scale_max;
+          warnings.push(c.name + ': kind and scale_max kept because this code already has codings.');
+        }
+        fields = descriptions.concat(['kind', 'scale_max']).filter(function (key) { return old[key] !== next[key]; });
+        Object.assign(old, next);
+      } else {
+        // Reserve source IDs too, so new IDs cannot accidentally reuse an imported ID.
+        next = { id: generateId(working.concat(codes), 'c'), name: c.name, parent_id: parentId, kind: c.kind,
+          scale_max: c.scale_max, origin: c.origin, builtin: false };
+        descriptions.forEach(function (key) { next[key] = c[key]; });
+        working.push(next); fields = [];
+      }
+      if (c.id !== undefined) remapped.set(c.id, next.id);
+      entries.push({ action: old ? (fields.length ? 'updated' : 'unchanged') : 'added', name: c.name,
+        parent_id: parentId, fields: fields, code: copy(next), reason: '' });
+    });
+    var counts = { added: 0, updated: 0, unchanged: 0, skipped: 0 };
+    entries.forEach(function (e) { counts[e.action]++; });
+    return { source: copy(json), signature: codebookImportSignature(project), entries: entries, warnings: warnings,
+      counts: counts, codebook_version: json.codebook_version || null };
+  }
+  function applyCodebookImport(project, plan, timestamp) {
+    if (!plan || plan.signature !== codebookImportSignature(project)) throw new Error('Project changed. Preview this codebook import again before applying.');
+    var fresh = planCodebookImport(project, plan.source), result = copy(project);
+    fresh.entries.forEach(function (entry) {
+      if (entry.action === 'added') result.codes.push(copy(entry.code));
+      else if (entry.action === 'updated') Object.assign(required(result.codes, entry.code.id, 'code'), copy(entry.code));
+    });
+    var ts = timestamp === undefined ? new Date().toISOString() : timestamp;
+    if (typeof ts !== 'string' || !Number.isFinite(Date.parse(ts))) throw new Error('Invalid import timestamp');
+    result.log.push({ ts: ts, action: 'codebook.import', detail: Object.assign({}, fresh.counts,
+      { codebook_version: fresh.codebook_version, warnings: fresh.warnings, entries: fresh.entries }) });
+    return result;
+  }
   function exportUnitsJSONL(project, options) {
     var sources = new Map(project.sources.map(function (s) { return [s.id,s]; }));
     var lines = filterUnits(project, options).map(function (u) {
@@ -727,7 +808,8 @@
     return fresh;
   }
 
-  return { canonicalJSON: canonicalJSON, sha256: sha256, exportCodebook: exportCodebook,
+  return { planCodebookImport: planCodebookImport, applyCodebookImport: applyCodebookImport,
+    canonicalJSON: canonicalJSON, sha256: sha256, exportCodebook: exportCodebook,
     exportUnitsJSONL: exportUnitsJSONL, codesheet: codesheet, csv: csv, exportCSVs: exportCSVs,
     setStopwords: setStopwords, previewLLMImport: previewLLMImport, applyLLMImport: applyLLMImport,
     updateSource: updateSource, deleteSource: deleteSource, updateUnit: updateUnit, deleteUnit: deleteUnit,

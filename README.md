@@ -46,6 +46,14 @@ Filter units by source, code, speaker (including no speaker), and the coder asso
 
 Unit shortcuts work in the Code tab and follow the active filters. They do not run in input, textarea, select, or editable text fields, while a confirmation is open, or with modifier keys. **Previous** and **Next** buttons provide the same unit navigation.
 
+## Import a codebook
+
+In **Export**, choose **Import codebook** next to **Download codebook.json**. Use only this tool's exported `codebook.json`; CSV, REFI-QDA, and project files are not codebook import formats. Review added, updated (including changed fields), unchanged, skipped, and warning entries, then choose **Apply codebook import** or **Cancel**. Applying autosaves and records one `codebook.import` history entry with counts and the source `codebook_version`.
+
+Imports merge by trimmed, case-insensitive name under the same matched parent. Existing names and origins stay intact; descriptions, kind, and scale are updated. Kind and scale stay intact with a warning when codings exist. New codes receive fresh IDs and the imported origin, defaulting to `a_priori`. Existing codes are never deleted, and codings are untouched. Built-in names and any children of skipped codes are skipped. Parent references are remapped using source IDs, including children listed before parents.
+
+The entire file is rejected for invalid structure, missing names, invalid kinds or rating scales (integer maximum of at least 2), duplicate IDs or sibling names, missing parents, cycles, or trees deeper than two levels. Ambiguous matches in the existing project also reject the import. If codes or codings change after preview, choose the file again before applying. `planCodebookImport(project, json)` and `applyCodebookImport(project, plan, optionalTimestamp)` are pure helpers; Apply returns a new project.
+
 ## Save and restore
 
 - **Save project .json** downloads the full version 1 project using a Blob and a download link: sources, units, codebook, both coder layers, memos, and the complete log. Browser download settings determine where it goes.

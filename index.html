@@ -144,6 +144,13 @@
       <div class="options report-controls"><label>units.jsonl selection <select id="units-export-scope"><option value="all">All units</option><option value="filtered">Current Code tab filter</option></select></label></div>
       <div class="actions"><button id="export-units" type="button">Download units.jsonl</button><button id="export-codebook" type="button">Download codebook.json</button></div>
       <p id="codebook-version" class="muted small"></p>
+      <label>Import codebook <input id="codebook-file" type="file" accept=".json,application/json"></label>
+      <section id="codebook-preview" aria-labelledby="codebook-preview-heading" hidden>
+        <h3 id="codebook-preview-heading">Codebook import preview</h3>
+        <p id="codebook-summary" role="status"></p><div id="codebook-warnings"></div>
+        <div id="codebook-preview-table" class="table-scroll" tabindex="0" aria-label="Codebook import changes"></div>
+        <div class="actions"><button id="codebook-apply" type="button">Apply codebook import</button><button id="codebook-cancel" type="button">Cancel</button></div>
+      </section>
       <h3>Import machine codings</h3>
       <p class="muted">Choose or paste codings_llm.jsonl, then preview. Only valid llm records can be committed. Matching unit/code machine records are replaced; all A codings and unmentioned machine records are preserved. An empty-review marker records review coverage and does not clear old machine codes.</p>
       <label>Machine coding file <input id="llm-file" type="file" accept=".jsonl,application/x-ndjson"></label>

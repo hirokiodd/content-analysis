@@ -463,6 +463,38 @@
   byId('export-codebook').addEventListener('click',function () {
     clearError(); try { download(JSON.stringify(QCA.exportCodebook(project),null,2)+'\n','codebook.json','application/json'); } catch (error) { showError(error); }
   });
+  var codebookPreview = null, codebookRead = 0;
+  function cancelCodebookPreview() {
+    ++codebookRead; codebookPreview = null; byId('codebook-preview').hidden = true;
+  }
+  byId('codebook-cancel').addEventListener('click', cancelCodebookPreview);
+  byId('codebook-file').addEventListener('change', function () {
+    var file = this.files[0]; this.value = ''; cancelCodebookPreview(); clearError();
+    var token = codebookRead;
+    if (!file) return;
+    if (!/\.json$/i.test(file.name)) { showError(new Error('Choose a codebook.json exported by this tool')); return; }
+    readText(file, function (text) {
+      if (token !== codebookRead) return;
+      try {
+        codebookPreview = QCA.planCodebookImport(project, JSON.parse(text));
+        var counts = codebookPreview.counts;
+        byId('codebook-summary').textContent = counts.added + ' added · ' + counts.updated + ' updated · ' + counts.unchanged + ' unchanged · ' + counts.skipped + ' skipped. No changes applied.';
+        var warnings = byId('codebook-warnings'); empty(warnings);
+        codebookPreview.warnings.forEach(function (warning) { warnings.appendChild(el('p', warning)); });
+        var rows = codebookPreview.entries.map(function (entry) {
+          var parent = project.codes.concat(codebookPreview.entries.filter(function (e) { return e.code; }).map(function (e) { return e.code; })).find(function (c) { return c.id === entry.parent_id; });
+          return { action: entry.action, name: entry.name, parent: parent ? parent.name : 'Top level', fields: entry.fields.join(', '), reason: entry.reason };
+        });
+        table('codebook-preview-table', 'Proposed codebook changes', [column('action', 'Action'), column('name', 'Code'), column('parent', 'Parent'), column('fields', 'Changed fields'), column('reason', 'Reason')], rows);
+        byId('codebook-preview').hidden = false; byId('codebook-apply').focus();
+      } catch (error) { cancelCodebookPreview(); showError(new Error('Codebook not imported: ' + error.message)); }
+    }, function (error) { if (token === codebookRead) showError(error); });
+  });
+  byId('codebook-apply').addEventListener('click', function () {
+    mutate(function () {
+      project = QCA.applyCodebookImport(project, codebookPreview); cancelCodebookPreview();
+    }, 'Codebook imported. Counts and source version recorded in history.');
+  });
   function cancelLLMPreview() { llmPreview=null; byId('llm-preview').hidden=true; byId('llm-commit').disabled=true; }
   byId('llm-cancel').addEventListener('click',cancelLLMPreview);
   byId('llm-text').addEventListener('input',function () { ++llmRead; cancelLLMPreview(); });
@@ -511,7 +543,7 @@
         var loaded = QCA.parseProject(text);
         clearError();
         confirmAction('Replace the current workspace with “' + file.name + '”? The file replaces local autosave, including all history. Unsaved drafts will be discarded.', function () {
-          cancelLLMPreview(); ++llmRead;
+          cancelLLMPreview(); ++llmRead; cancelCodebookPreview();
           project = loaded; drafts = Object.create(null); state.source = ''; state.speaker = ''; state.filterCode = ''; state.unit = null; state.code = null;
           byId('source-editor').hidden = true; byId('code-editor').hidden = true; reconcile(); autosave(); render();
           byId('status').textContent = 'Loaded project file. It replaces the local autosave.';
